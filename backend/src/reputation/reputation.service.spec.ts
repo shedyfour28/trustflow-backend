@@ -5,6 +5,7 @@ import {
   REPUTATION_DECAY_HALF_LIFE_MS,
   REPUTATION_MAX_AMOUNT_WEIGHT,
   REPUTATION_RECENT_EVENTS_LIMIT,
+  REPUTATION_SCORE_FLOOR,
   REPUTATION_WEIGHTS,
   ReputationEventType,
 } from './reputation.types';
@@ -448,6 +449,84 @@ describe('ReputationService', () => {
       const breakdown = await service.getScoreBreakdown('GNEW');
 
       expect(breakdown).toMatchObject({ address: 'GNEW', score: 0, eventCount: 0, events: [] });
+    });
+  });
+
+  describe('score floor (#885)', () => {
+    it('still lets a single dispute loss push a brand-new address negative (unchanged, tested design)', async () => {
+      await service.recordDisputeResolved(makeEscrow(), 'won', 'lost');
+      const score = (await service.getScore('GBENEFICIARY')).score;
+
+      expect(score).toBeLessThan(0);
+      expect(score).toBeGreaterThan(REPUTATION_SCORE_FLOOR);
+    });
+
+    it('never drives the materialized score below REPUTATION_SCORE_FLOOR, even across many distinct-counterparty losses', async () => {
+      // Each loss uses a brand-new counterparty, so Sybil dampening (which only kicks in on
+      // *repeated* pairs) never reduces these contributions — the pathological case the floor
+      // guards against. Default makeEscrow() amount contributes -30/loss, so 400 losses
+      // (-12,000 undamped) comfortably exceeds REPUTATION_SCORE_FLOOR (-10,000).
+      for (let i = 0; i < 400; i++) {
+        await service.recordDisputeResolved(
+          makeEscrow({ depositor: 'GLOSER', beneficiary: `GCOUNTERPARTY${i}` }),
+          'lost',
+          'won',
+        );
+      }
+
+      const view = await service.getScore('GLOSER');
+
+      expect(view.score).toBe(REPUTATION_SCORE_FLOOR);
+      expect(Number.isFinite(view.score)).toBe(true);
+    });
+  });
+
+  describe('decay numeric stability (#883)', () => {
+    it('does not let a corrupted lastUpdatedAt poison the score with NaN', async () => {
+      await store.save({
+        address: 'GCORRUPT',
+        score: 50,
+        eventCount: 1,
+        counterpartyCounts: {},
+        recentEvents: [],
+        lastUpdatedAt: 'not-a-real-timestamp',
+      });
+
+      const view = await service.getScore('GCORRUPT');
+
+      expect(Number.isFinite(view.score)).toBe(true);
+      expect(view.score).toBe(50);
+    });
+
+    it('decays a very old (multi-decade) record to a small, finite, non-negative value', async () => {
+      const veryOld = new Date(Date.now() - 100 * 365 * 24 * 60 * 60 * 1000).toISOString();
+      await store.save({
+        address: 'GANCIENT',
+        score: 50,
+        eventCount: 1,
+        counterpartyCounts: {},
+        recentEvents: [],
+        lastUpdatedAt: veryOld,
+      });
+
+      const view = await service.getScore('GANCIENT');
+
+      expect(Number.isFinite(view.score)).toBe(true);
+      expect(view.score).toBeGreaterThanOrEqual(0);
+      expect(view.score).toBeLessThan(0.01);
+    });
+  });
+
+  describe('read freshness (#884)', () => {
+    it('immediately reflects a just-recorded contribution with no independent cache to go stale', async () => {
+      await service.recordEscrowCompleted(makeEscrow());
+      const before = await service.getScore('GDEPOSITOR');
+
+      await service.recordEscrowCompleted(makeEscrow({ beneficiary: 'GBENEFICIARY2' }));
+      const after = await service.getScore('GDEPOSITOR');
+
+      expect(after.score).toBeGreaterThan(before.score);
+      expect(after.eventCount).toBe(before.eventCount + 1);
     });
   });
 });

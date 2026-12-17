@@ -1,4 +1,11 @@
-import { Inject, Injectable, OnModuleDestroy, OnModuleInit, BeforeApplicationShutdown, Optional } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  OnModuleDestroy,
+  OnModuleInit,
+  BeforeApplicationShutdown,
+  Optional,
+} from '@nestjs/common';
 import { SanitizedLogger } from '../common/logging/sanitized-logger';
 import { rpc as SorobanRpc } from '@stellar/stellar-sdk';
 import { Redis } from 'ioredis';
@@ -18,16 +25,32 @@ export interface IndexedSorobanEvent {
   value: unknown;
   xdr: string;
   indexedAt: string;
+  /**
+   * Opaque pagination cursor for this event, derived from its position in the
+   * events index (not Redis insertion order). Pass it back as the `cursor`
+   * query param to fetch events strictly after it. Set only when read via
+   * `getEvents()`; not persisted as part of the stored event payload.
+   */
+  cursor?: string;
 }
 
-const EVENT_KEY_PREFIX = 'soroban:event:';
-const EVENTS_INDEX_KEY = 'soroban:events:index';
-const CURSOR_KEY = 'soroban:event-indexer:cursor';
 const DEFAULT_EVENT_LIMIT = 50;
 const MAX_EVENT_LIMIT = 200;
+/**
+ * Multiplier used to combine a ledger sequence with an event's position
+ * within that ledger into a single sortable score for the events index.
+ * Keeps pagination correct even if events are (re)indexed out of order
+ * (e.g. a historical backfill running after live indexing has progressed),
+ * since the score is an explicit (ledger, eventIndex) key rather than
+ * Redis's incidental insertion order. 1,000,000 comfortably exceeds any
+ * realistic number of contract events emitted within a single ledger.
+ */
+const LEDGER_INDEX_MULTIPLIER = 1_000_000;
 
 @Injectable()
-export class SorobanEventIndexerService implements OnModuleInit, OnModuleDestroy, BeforeApplicationShutdown {
+export class SorobanEventIndexerService
+  implements OnModuleInit, OnModuleDestroy, BeforeApplicationShutdown
+{
   private readonly logger = new SanitizedLogger(SorobanEventIndexerService.name);
   private rpcServer!: SorobanRpc.Server;
   private pollingInterval: NodeJS.Timeout | null = null;
@@ -44,6 +67,30 @@ export class SorobanEventIndexerService implements OnModuleInit, OnModuleDestroy
 
   onModuleInit() {
     this.rpcServer = buildSorobanServer(getStellarConfig().sorobanRpcUrl);
+  }
+
+  /**
+   * Redis key namespace for this indexer's events, scoped by network and
+   * contract ID. Without this, a shared Redis instance serving multiple
+   * environments (e.g. staging and a dev box both pointed at the same
+   * Redis) can bleed events across networks or contracts, since keys would
+   * otherwise collide on a fixed global prefix.
+   */
+  private getNamespace(): string {
+    const { network, contractId } = getStellarConfig();
+    return `soroban:${(network || 'unknown').toLowerCase()}:${contractId || 'no-contract'}`;
+  }
+
+  private eventKey(eventId: string): string {
+    return `${this.getNamespace()}:event:${eventId}`;
+  }
+
+  private eventsIndexKey(): string {
+    return `${this.getNamespace()}:events:index`;
+  }
+
+  private cursorKey(): string {
+    return `${this.getNamespace()}:event-indexer:cursor`;
   }
 
   onModuleDestroy() {
@@ -111,9 +158,17 @@ export class SorobanEventIndexerService implements OnModuleInit, OnModuleDestroy
         );
       }
     } else if (startLedger < oldestLedger) {
-      this.logger.warn(
-        `Cursor ${startLedger} is behind oldest available ledger ${oldestLedger}. Fast-forwarding.`,
+      // The RPC node has already pruned ledgers below `oldestLedger` from its
+      // retention window, so events in [startLedger, oldestLedger - 1] are
+      // permanently unavailable and will never be indexed - not just delayed.
+      // This is the same category of loss as a trimmed stream: entries the
+      // consumer hadn't read yet are gone before it got to them.
+      const lostLedgers = oldestLedger - startLedger;
+      this.logger.error(
+        `Cursor ${startLedger} is behind the RPC's oldest retained ledger ${oldestLedger}: ` +
+          `${lostLedgers} ledger(s) of events are permanently lost and will never be indexed. Fast-forwarding.`,
       );
+      this.sorobanMetrics?.recordLostLedgers(lostLedgers);
       startLedger = oldestLedger;
     }
 
@@ -143,7 +198,18 @@ export class SorobanEventIndexerService implements OnModuleInit, OnModuleDestroy
       : this.rpcServer.getEvents(getEventsParams))) as any;
 
     const events: IndexedSorobanEvent[] = [];
+    // Track each event's position within its own ledger (as returned by the
+    // RPC, which orders events chronologically) so the index's sort key is an
+    // explicit (ledger, eventIndex) pair rather than Redis's insertion order.
+    let indexLedger = -1;
+    let indexInLedger = 0;
     for (const raw of response.events) {
+      if (raw.ledger !== indexLedger) {
+        indexLedger = raw.ledger;
+        indexInLedger = 0;
+      } else {
+        indexInLedger++;
+      }
       const event: IndexedSorobanEvent = {
         eventId: raw.id,
         ledger: raw.ledger,
@@ -155,7 +221,7 @@ export class SorobanEventIndexerService implements OnModuleInit, OnModuleDestroy
         indexedAt: new Date().toISOString(),
       };
       events.push(event);
-      await this.storeEvent(event);
+      await this.storeEvent(event, indexInLedger);
     }
 
     // Only update cursor after ALL events in the batch are successfully stored
@@ -175,30 +241,72 @@ export class SorobanEventIndexerService implements OnModuleInit, OnModuleDestroy
     return events;
   }
 
-  async getEvents(limit = DEFAULT_EVENT_LIMIT): Promise<IndexedSorobanEvent[]> {
+  /**
+   * List indexed events, newest first.
+   *
+   * @param limit  Max events to return.
+   * @param cursor Opaque cursor from a previous result's last event (its
+   *               `cursor` field). When given, returns events strictly after
+   *               it. Because the cursor is the events index's explicit sort
+   *               key (ledger + position within ledger) rather than Redis's
+   *               insertion order, pagination stays correct even if a
+   *               historical backfill later indexes older ledgers out of
+   *               order relative to live indexing.
+   */
+  async getEvents(limit = DEFAULT_EVENT_LIMIT, cursor?: string): Promise<IndexedSorobanEvent[]> {
     const safeLimit = Number.isFinite(limit) ? Math.trunc(limit) : DEFAULT_EVENT_LIMIT;
     const boundedLimit = Math.min(Math.max(safeLimit, 1), MAX_EVENT_LIMIT);
 
-    if (this.redis) {
-      try {
-        const ids = await this.redis.zrevrange(EVENTS_INDEX_KEY, 0, boundedLimit - 1);
-        if (ids.length === 0) return [];
-        const raw = await this.redis.mget(...ids.map(id => `${EVENT_KEY_PREFIX}${id}`));
-        return raw.filter((r): r is string => r !== null).map(r => JSON.parse(r));
-      } catch (error) {
-        this.logger.error('Failed to read Soroban events from Redis', error);
+    if (!this.redis) return [];
+
+    try {
+      const indexKey = this.eventsIndexKey();
+      let entries: string[];
+
+      if (cursor !== undefined && cursor !== '') {
+        const cursorScore = Number(cursor);
+        if (!Number.isFinite(cursorScore)) return [];
+        entries = await this.redis.zrevrangebyscore(
+          indexKey,
+          `(${cursorScore}`,
+          '-inf',
+          'WITHSCORES',
+          'LIMIT',
+          0,
+          boundedLimit,
+        );
+      } else {
+        entries = await this.redis.zrevrange(indexKey, 0, boundedLimit - 1, 'WITHSCORES');
       }
+
+      if (entries.length === 0) return [];
+
+      const ids: string[] = [];
+      const scoreById = new Map<string, string>();
+      for (let i = 0; i < entries.length; i += 2) {
+        ids.push(entries[i]);
+        scoreById.set(entries[i], entries[i + 1]);
+      }
+
+      const raw = await this.redis.mget(...ids.map(id => this.eventKey(id)));
+      return raw
+        .filter((r): r is string => r !== null)
+        .map(r => JSON.parse(r) as IndexedSorobanEvent)
+        .map(event => ({ ...event, cursor: scoreById.get(event.eventId) }));
+    } catch (error) {
+      this.logger.error('Failed to read Soroban events from Redis', error);
+      return [];
     }
-    return [];
   }
 
-  private async storeEvent(event: IndexedSorobanEvent): Promise<void> {
+  private async storeEvent(event: IndexedSorobanEvent, indexInLedger = 0): Promise<void> {
     if (!this.redis) return;
     try {
+      const score = event.ledger * LEDGER_INDEX_MULTIPLIER + indexInLedger;
       await this.redis
         .multi()
-        .set(`${EVENT_KEY_PREFIX}${event.eventId}`, JSON.stringify(event))
-        .zadd(EVENTS_INDEX_KEY, event.ledger, event.eventId)
+        .set(this.eventKey(event.eventId), JSON.stringify(event))
+        .zadd(this.eventsIndexKey(), score, event.eventId)
         .exec();
     } catch (err) {
       this.logger.warn('Failed to store event in Redis', err);
@@ -208,7 +316,7 @@ export class SorobanEventIndexerService implements OnModuleInit, OnModuleDestroy
   private async getCursor(): Promise<number> {
     if (this.redis) {
       try {
-        const raw = await this.redis.get(CURSOR_KEY);
+        const raw = await this.redis.get(this.cursorKey());
         return raw ? parseInt(raw, 10) : 0;
       } catch {
         // fall through
@@ -221,10 +329,11 @@ export class SorobanEventIndexerService implements OnModuleInit, OnModuleDestroy
     if (!this.redis) return;
     try {
       // Only ever advance the cursor. A stale write must never move it backward.
-      const raw = await this.redis.get(CURSOR_KEY);
+      const cursorKey = this.cursorKey();
+      const raw = await this.redis.get(cursorKey);
       const current = raw ? parseInt(raw, 10) : 0;
       if (ledger <= current) return;
-      await this.redis.set(CURSOR_KEY, ledger.toString());
+      await this.redis.set(cursorKey, ledger.toString());
     } catch {
       // best effort
     }
@@ -283,7 +392,7 @@ export class SorobanEventIndexerService implements OnModuleInit, OnModuleDestroy
    */
   async beforeApplicationShutdown(signal?: string): Promise<void> {
     this.logger.log(`Soroban indexer received shutdown signal: ${signal || 'unknown'}`);
-    
+
     // Stop accepting new polls
     this.stop();
 
@@ -293,11 +402,13 @@ export class SorobanEventIndexerService implements OnModuleInit, OnModuleDestroy
     }
 
     this.logger.log('Soroban indexer waiting for current poll to complete');
-    
+
     const shutdownTimeout = 15000; // 15 seconds
-    const timeoutPromise = new Promise<void>((resolve) => {
+    const timeoutPromise = new Promise<void>(resolve => {
       setTimeout(() => {
-        this.logger.warn('Soroban indexer shutdown timeout reached - current poll may be incomplete');
+        this.logger.warn(
+          'Soroban indexer shutdown timeout reached - current poll may be incomplete',
+        );
         resolve();
       }, shutdownTimeout);
     });

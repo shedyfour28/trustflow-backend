@@ -24,6 +24,7 @@ describe('MetricsHttpInterceptor', () => {
   describe('intercept', () => {
     it('should track successful HTTP requests', done => {
       const incrementSpy = jest.spyOn(metricsService, 'increment');
+      const observeSpy = jest.spyOn(metricsService, 'observeHistogramMs');
 
       const mockRequest = {
         method: 'GET',
@@ -52,9 +53,10 @@ describe('MetricsHttpInterceptor', () => {
           route: '/api/users',
         });
 
-        // Should have incremented http_request_duration_seconds
-        expect(incrementSpy).toHaveBeenCalledWith(
+        // Should have observed http_request_duration_seconds as a histogram
+        expect(observeSpy).toHaveBeenCalledWith(
           'http_request_duration_seconds',
+          expect.any(Number),
           expect.objectContaining({
             route: '/api/users',
             status_code: '200',
@@ -219,6 +221,38 @@ describe('MetricsHttpInterceptor', () => {
         expect(metrics).toContain('http_requests_total');
         expect(metrics).toContain('http_request_duration_seconds');
         expect(metrics).toContain('http_requests_success_total');
+        done();
+      });
+    });
+
+    it('should carry bucket resolution above 500ms so slow requests are not all +Inf', done => {
+      const mockRequest = {
+        method: 'GET',
+        originalUrl: '/api/slow',
+      };
+
+      const mockResponse = {
+        statusCode: 200,
+      };
+
+      const mockContext = {
+        switchToHttp: () => ({
+          getRequest: () => mockRequest,
+          getResponse: () => mockResponse,
+        }),
+      } as ExecutionContext;
+
+      const mockCallHandler: CallHandler = {
+        handle: () => of({}),
+      };
+
+      interceptor.intercept(mockContext, mockCallHandler).subscribe(() => {
+        const metrics = metricsService.toPrometheus();
+        // Buckets beyond the old 500ms ceiling must exist for real resolution above it.
+        expect(metrics).toContain('le="1"');
+        expect(metrics).toContain('le="2"');
+        expect(metrics).toContain('le="5"');
+        expect(metrics).toContain('le="10"');
         done();
       });
     });

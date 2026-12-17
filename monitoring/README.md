@@ -29,8 +29,9 @@ This directory fixes that two ways:
 
 - `dashboards/` — the dashboard(s) themselves. `trustflow-overview.json` covers HTTP traffic
   and error rate, database query errors, rate limiter rejections, webhook/outbox delivery
-  outcomes, IPFS unpin failures, Redis persistence-fallback counters, and the gig expiry
-  sweep — all sourced from metrics already exported at `/metrics`
+  outcomes, IPFS unpin failures, Redis persistence-fallback counters, the gig expiry sweep,
+  and the Soroban event indexer's backlog (ledger lag and permanently lost ledgers) — all
+  sourced from metrics already exported at `/metrics`
   (see `backend/src/monitoring/metrics.service.ts` for the full set).
 - `grafana/provisioning/` — Grafana's dashboard-provider and datasource config.
 - `prometheus/prometheus.yml` — a minimal scrape config for local use.

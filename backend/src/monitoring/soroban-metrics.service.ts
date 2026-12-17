@@ -25,6 +25,14 @@ export const SOROBAN_METRICS = {
    * indexer is falling behind the chain tip.
    */
   INDEXER_LEDGER_LAG: 'soroban_indexer_ledger_lag',
+
+  /**
+   * Counter: total ledgers whose events were permanently lost because the
+   * indexer's cursor fell behind the RPC node's retention window before
+   * they could be read (analogous to a trimmed stream dropping unread
+   * entries). A non-zero rate means real data loss, not just lag.
+   */
+  INDEXER_LOST_LEDGERS_TOTAL: 'soroban_indexer_lost_ledgers_total',
 } as const;
 
 /**
@@ -103,5 +111,22 @@ export class SorobanMetricsService implements OnModuleInit {
    */
   setIndexerLedgerLag(lag: number): void {
     this.metrics.setGauge(SOROBAN_METRICS.INDEXER_LEDGER_LAG, Math.max(0, lag));
+  }
+
+  // ─── Lost ledgers counter ────────────────────────────────────────────────────
+
+  /**
+   * Record that `count` ledgers of events were permanently lost because the
+   * indexer's cursor fell behind the RPC node's retention window.
+   *
+   * Call this whenever the indexer is forced to fast-forward its cursor past
+   * ledgers it never read, so the loss is visible and alertable rather than
+   * silent.
+   *
+   * @param count - Number of ledgers lost. Non-positive values are ignored.
+   */
+  recordLostLedgers(count: number): void {
+    if (count <= 0) return;
+    this.metrics.increment(SOROBAN_METRICS.INDEXER_LOST_LEDGERS_TOTAL, {}, count);
   }
 }

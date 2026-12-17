@@ -7,3 +7,10 @@ export class ChallengeResponseDto {
   })
   challenge!: string;
 }
+
+/** Helper to gate in-flight challenge-response work during graceful shutdown (#1173). */
+export function assertAcceptingChallengeWork(isShuttingDown: boolean): void {
+  if (isShuttingDown) {
+    throw new Error('Process is shutting down; refusing new challenge-response work');
+  }
+}

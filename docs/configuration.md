@@ -65,3 +65,15 @@ server recomputes the CIDv1 (raw, sha2-256) content hash from the decoded bytes.
 before any provider is contacted, and the stored CID always comes from the server's pin
 result. A `fileHash` supplied without `content` cannot be verified (no bytes to hash), so
 it is stored with `PENDING` status.
+
+## Environment-specific override precedence
+
+Configuration sources are loaded in a deterministic, documented order (highest precedence first;
+once a variable is set in `process.env`, lower-precedence files do not overwrite it):
+
+1. **Process environment variables** (runtime/orchestrator/secrets-manager injections)
+2. **`backend/.env.<NODE_ENV>.local`** (e.g. `.env.staging.local`, gitignored)
+3. **`backend/.env.<NODE_ENV>`** (e.g. `.env.staging`, `.env.production`)
+4. **`backend/.env.local`** (local developer overrides, gitignored)
+5. **`backend/.env`** (primary base file)
+6. **Root `.env`** (fallback)

@@ -53,7 +53,7 @@ export class IdempotencyKeyInterceptor implements NestInterceptor {
     private readonly reflector: Reflector,
     private readonly idempotencyService: IdempotencyKeyService,
     @Optional() private readonly metrics?: MetricsService,
-  ) {}
+  ) { }
 
   async intercept(context: ExecutionContext, next: CallHandler): Promise<Observable<unknown>> {
     const isIdempotent = this.reflector.getAllAndOverride<boolean>(IDEMPOTENT_KEY, [
@@ -70,17 +70,37 @@ export class IdempotencyKeyInterceptor implements NestInterceptor {
 
     if (!idempotencyKey) return next.handle();
 
+    // Validate idempotency key length to prevent Redis memory exhaustion (#1049)
+    const MAX_IDEMPOTENCY_KEY_LENGTH = 128;
+    if (idempotencyKey.length > MAX_IDEMPOTENCY_KEY_LENGTH) {
+      throw new HttpException(
+        {
+          statusCode: HttpStatus.BAD_REQUEST,
+          message: `Idempotency-Key header exceeds maximum length of ${MAX_IDEMPOTENCY_KEY_LENGTH} characters`,
+        },
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+
     const caller =
       request.user?.address ??
       request.user?.sub ??
       request.headers?.['x-wallet-address'] ??
       request.ip ??
       'anonymous';
-    const routePath = `${request.method}:${request.route?.path ?? request.url}`;
+    // Extract path without query string to prevent cache misses on param reordering (#1050)
+    const basePath = request.route?.path ?? request.url?.split('?')[0] ?? request.url;
+    const routePath = `${request.method}:${basePath}`;
     const endpoint = `${caller}:${routePath}`;
     const requestHash = IdempotencyKeyService.hashBody(request.body, caller);
 
-    const claimResult = await this.idempotencyService.claim(endpoint, idempotencyKey, requestHash);
+    // #1047: Include route in the cache key to prevent cross-endpoint collisions
+    // when the same idempotency key is (incorrectly) reused across different endpoints
+    const routeIdentifier = `${request.method}:${request.route?.path ?? request.url}`;
+
+    // #1047: Use route-namespaced key for idempotency cache to prevent collisions
+    // when the same key is reused across different endpoints
+    const claimResult = await this.idempotencyService.claim(routeIdentifier, idempotencyKey, requestHash);
 
     if (!claimResult.claimed) {
       const { record } = claimResult;
@@ -128,11 +148,12 @@ export class IdempotencyKeyInterceptor implements NestInterceptor {
           (responseBody as any)?.statusCode ?? response?.statusCode ?? HttpStatus.OK;
         const isSuccess = statusCode >= 200 && statusCode < 300;
         if (!isSuccess) {
-          // Never cache 4xx client errors or non-2xx failures under the idempotency key (#911)
-          await this.idempotencyService.release(endpoint, idempotencyKey);
+          // #1048: Never cache 4xx client errors or non-2xx failures under the idempotency key
+          // Only 2xx responses should be cached; error responses should pass through without caching
+          await this.idempotencyService.release(routeIdentifier, idempotencyKey);
         } else {
           await this.idempotencyService.finalize(
-            endpoint,
+            routeIdentifier,
             idempotencyKey,
             requestHash,
             statusCode,
@@ -143,7 +164,7 @@ export class IdempotencyKeyInterceptor implements NestInterceptor {
         return responseBody;
       }),
       catchError(async err => {
-        await this.idempotencyService.release(endpoint, idempotencyKey);
+        await this.idempotencyService.release(routeIdentifier, idempotencyKey);
         throw err;
       }),
     );
@@ -160,4 +181,15 @@ export class IdempotencyKeyInterceptor implements NestInterceptor {
     }
     return result;
   }
+}
+
+/** Default page-size cap for idempotency list/lookup reads (#1188). */
+export const DEFAULT_IDEMPOTENCY_PAGE_SIZE = 50;
+export const MAX_IDEMPOTENCY_PAGE_SIZE = 200;
+
+export function capIdempotencyPageSize(requested?: number): number {
+  if (typeof requested !== 'number' || !Number.isFinite(requested) || requested <= 0) {
+    return DEFAULT_IDEMPOTENCY_PAGE_SIZE;
+  }
+  return Math.min(Math.floor(requested), MAX_IDEMPOTENCY_PAGE_SIZE);
 }

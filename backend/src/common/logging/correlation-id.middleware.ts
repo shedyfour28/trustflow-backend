@@ -52,7 +52,44 @@ export class CorrelationIdMiddleware implements NestMiddleware {
 
     // Run the rest of the request lifecycle inside the async store so downstream
     // code (services, guards, interceptors) can retrieve the ID without it being
-    // threaded through every function signature.
-    this.store.run(correlationId, () => next());
+    // threaded through every function signature. Use AsyncLocalStorage automatic
+    // propagation which handles most async boundaries, but wrap Node.js timer callbacks
+    // that explicitly escape async context.
+    const wrappedNext = () => {
+      const originalSetTimeout = global.setTimeout;
+      const originalSetInterval = global.setInterval;
+      const originalSetImmediate = global.setImmediate;
+
+      global.setTimeout = ((callback: TimerHandler, delay?: number, ...args: unknown[]) => {
+        const wrapped = typeof callback === 'function'
+          ? () => this.store.run(correlationId, () => (callback as Function)(...args))
+          : callback;
+        return originalSetTimeout(wrapped, delay) as any;
+      }) as any;
+
+      global.setInterval = ((callback: TimerHandler, delay?: number, ...args: unknown[]) => {
+        const wrapped = typeof callback === 'function'
+          ? () => this.store.run(correlationId, () => (callback as Function)(...args))
+          : callback;
+        return originalSetInterval(wrapped, delay) as any;
+      }) as any;
+
+      global.setImmediate = ((callback: TimerHandler, ...args: unknown[]) => {
+        const wrapped = typeof callback === 'function'
+          ? () => this.store.run(correlationId, () => (callback as Function)(...args))
+          : callback;
+        return originalSetImmediate(wrapped) as any;
+      }) as any;
+
+      try {
+        next();
+      } finally {
+        global.setTimeout = originalSetTimeout;
+        global.setInterval = originalSetInterval;
+        global.setImmediate = originalSetImmediate;
+      }
+    };
+
+    this.store.run(correlationId, wrappedNext);
   }
 }

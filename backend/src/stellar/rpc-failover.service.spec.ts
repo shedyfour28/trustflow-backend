@@ -1,12 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { Logger } from '@nestjs/common';
 import { RpcFailoverService } from './rpc-failover.service';
-import { validateEnv } from '../config/env.config';
-
-// RpcFailoverService falls back to getStellarConfig() when STELLAR_HORIZON_ENDPOINTS /
-// SOROBAN_RPC_ENDPOINTS are unset (see "single endpoint configuration" below), which
-// requires validateEnv() to have already run — normally done once in main.ts.
-validateEnv();
+import { resetEnvConfig, setTestEnv, validateEnv } from '../config/env.config';
 
 // Mock environment variables before importing the service
 const mockHorizonEndpoints = 'https://horizon-testnet.stellar.org,https://testnet.stellar.org';
@@ -17,9 +12,13 @@ describe('RpcFailoverService', () => {
   let loggerSpy: jest.SpyInstance;
 
   beforeEach(async () => {
-    // Set environment variables for testing
-    process.env.STELLAR_HORIZON_ENDPOINTS = mockHorizonEndpoints;
-    process.env.SOROBAN_RPC_ENDPOINTS = mockSorobanEndpoints;
+    // `config` (env.config.ts) caches the validated env on first call, so setting
+    // process.env directly without resetting+re-validating would keep serving whatever was
+    // cached by a previous test/import — `setTestEnv` does the reset-and-revalidate for us.
+    setTestEnv({
+      STELLAR_HORIZON_ENDPOINTS: mockHorizonEndpoints,
+      SOROBAN_RPC_ENDPOINTS: mockSorobanEndpoints,
+    });
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [RpcFailoverService],
@@ -36,6 +35,7 @@ describe('RpcFailoverService', () => {
   afterEach(() => {
     delete process.env.STELLAR_HORIZON_ENDPOINTS;
     delete process.env.SOROBAN_RPC_ENDPOINTS;
+    resetEnvConfig();
     jest.clearAllMocks();
     if (service) {
       service.onModuleDestroy();
@@ -67,6 +67,8 @@ describe('RpcFailoverService', () => {
   it('should handle single endpoint configuration', () => {
     delete process.env.STELLAR_HORIZON_ENDPOINTS;
     delete process.env.SOROBAN_RPC_ENDPOINTS;
+    resetEnvConfig();
+    validateEnv();
 
     // Recreate service with updated env vars
     const newService = new RpcFailoverService();
@@ -141,6 +143,41 @@ describe('RpcFailoverService', () => {
       expect(endpoint.healthy).toBe(false);
       expect(endpoint.failureCount).toBe(1);
       expect(endpoint.lastError).toBe('Network error');
+    });
+
+    it('fails over to the secondary Horizon endpoint after repeated 5xx responses on the current one (#899)', async () => {
+      // Every check hits the same (current) endpoint and returns a sustained 503 — a node
+      // that's up but degraded, not a connection-level failure.
+      (global.fetch as jest.Mock).mockResolvedValue({ ok: false, status: 503 });
+
+      const endpoint = service.getAllHorizonEndpoints()[0];
+      expect(endpoint.url).toBe(service.getCurrentHorizonEndpoint());
+
+      // MAX_FAILURES_BEFORE_UNHEALTHY is 3 — the third consecutive 5xx should trigger failover.
+      await (service as any).checkHorizonEndpoint(endpoint);
+      await (service as any).checkHorizonEndpoint(endpoint);
+      expect(service.getCurrentHorizonEndpoint()).toBe(endpoint.url);
+
+      await (service as any).checkHorizonEndpoint(endpoint);
+
+      expect(endpoint.failureCount).toBe(3);
+      expect(service.getCurrentHorizonEndpoint()).not.toBe(endpoint.url);
+      expect(service.getCurrentHorizonEndpoint()).toBe(service.getAllHorizonEndpoints()[1].url);
+    });
+
+    it('fails over to the secondary Soroban endpoint after repeated 5xx responses on the current one (#899)', async () => {
+      (global.fetch as jest.Mock).mockResolvedValue({ ok: false, status: 502 });
+
+      const endpoint = service.getAllSorobanEndpoints()[0];
+      expect(endpoint.url).toBe(service.getCurrentSorobanEndpoint());
+
+      await (service as any).checkSorobanEndpoint(endpoint);
+      await (service as any).checkSorobanEndpoint(endpoint);
+      await (service as any).checkSorobanEndpoint(endpoint);
+
+      expect(endpoint.failureCount).toBe(3);
+      expect(service.getCurrentSorobanEndpoint()).not.toBe(endpoint.url);
+      expect(service.getCurrentSorobanEndpoint()).toBe(service.getAllSorobanEndpoints()[1].url);
     });
 
     it('should mark Soroban endpoint as healthy on successful JSON-RPC health check', async () => {

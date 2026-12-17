@@ -6,6 +6,7 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { SanitizedLogger } from '../common/logging/sanitized-logger';
 import { Redis } from 'ioredis';
@@ -18,6 +19,8 @@ import { Deliverable, DeliverableStatus } from './deliverable.entity';
 import { PinStatus } from '../ipfs-pinning/ipfs-pinning.types';
 import { computeCidV1Raw, isValidCidV1Raw } from '../ipfs-pinning/cid.util';
 import { PaginatedResponse, PaginationQuery, paginate } from '../common/pagination';
+import { NotificationService } from '../notification/notification.service';
+import { NotificationType } from '../notification/notification.types';
 
 const DELIVERABLE_KEY_PREFIX = 'deliverable:';
 const DELIVERABLES_BY_GIG_PREFIX = 'deliverables:gig:';
@@ -26,11 +29,13 @@ const DELIVERABLES_BY_GIG_PREFIX = 'deliverables:gig:';
 export class DeliverableService {
   private readonly logger = new SanitizedLogger(DeliverableService.name);
   private readonly deliverables = new Map<string, Deliverable>();
+  private readonly comments = new Map<string, Array<{ id: string; deliverableId: string; authorAddress: string; body: string; createdAt: string }>>();
 
   constructor(
     @Inject(REDIS_CLIENT) private readonly redis: Redis | null,
     private readonly ipfsPinningService: IpfsPinningService,
     private readonly gigService: GigService,
+    @Optional() private readonly notificationService?: NotificationService,
   ) {}
 
   /**
@@ -276,5 +281,59 @@ export class DeliverableService {
     }
 
     return deliverable;
+  }
+
+  /**
+   * Adds a comment to a deliverable thread and notifies the other party in the
+   * deliverable's review relationship (freelancer <-> client/reviewer) (#1067).
+   */
+  async addComment(
+    deliverableId: string,
+    authorAddress: string,
+    body: string,
+  ): Promise<{ id: string; deliverableId: string; authorAddress: string; body: string; createdAt: string }> {
+    const trimmed = body.trim();
+    if (!trimmed) {
+      throw new BadRequestException('Comment body must not be empty');
+    }
+
+    const deliverable = await this.findById(deliverableId);
+    const gig = await this.gigService.findById(deliverable.gigId);
+    const comment = {
+      id: `cmt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      deliverableId,
+      authorAddress,
+      body: trimmed,
+      createdAt: new Date().toISOString(),
+    };
+
+    const existing = this.comments.get(deliverableId) ?? [];
+    existing.push(comment);
+    this.comments.set(deliverableId, existing);
+
+    const reviewerAddress = (gig as { client?: string; creator?: string; postedBy?: string }).client
+      ?? (gig as { creator?: string }).creator
+      ?? (gig as { postedBy?: string }).postedBy;
+    const recipientAddress =
+      authorAddress === deliverable.freelancer ? reviewerAddress : deliverable.freelancer;
+
+    if (recipientAddress && recipientAddress !== authorAddress && this.notificationService) {
+      await this.notificationService.notify({
+        type: NotificationType.DELIVERABLE_COMMENT_ADDED,
+        recipientAddress,
+        disputeId: '',
+        escrowId: deliverable.gigId,
+        message: `New comment on deliverable ${deliverable.filename} from ${authorAddress}`,
+        metadata: {
+          deliverableId,
+          commentId: comment.id,
+          authorAddress,
+        },
+        createdAt: comment.createdAt,
+        dedupKey: `deliverable-comment:${comment.id}:${recipientAddress}`,
+      });
+    }
+
+    return comment;
   }
 }

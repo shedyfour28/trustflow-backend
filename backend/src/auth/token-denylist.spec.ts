@@ -1,5 +1,6 @@
 import { UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { Keypair } from '@stellar/stellar-sdk';
 import { isTokenRevoked, revokeToken } from './token-denylist';
 import { JwtStrategy } from './jwt.strategy';
 
@@ -19,10 +20,12 @@ describe('token denylist (#946)', () => {
 
   it('JwtStrategy rejects a token after logout revoked it', async () => {
     const strategy = new JwtStrategy(new JwtService(), null);
-    const payload = { address: 'GADDR', sub: 'GADDR', iat: 0, exp: 0 };
+    // #846: validate() now also requires a well-formed StrKey wallet address.
+    const address = Keypair.random().publicKey();
+    const payload = { address, sub: address, iat: 0, exp: 0 };
     const request = { headers: { authorization: 'Bearer token-d' } };
 
-    await expect(strategy.validate(request, payload)).resolves.toEqual({ address: 'GADDR', sub: 'GADDR' });
+    await expect(strategy.validate(request, payload)).resolves.toEqual({ address, sub: address });
     await revokeToken(null, 'token-d', 60);
     await expect(strategy.validate(request, payload)).rejects.toBeInstanceOf(UnauthorizedException);
   });

@@ -184,6 +184,8 @@ describe('ReputationController Supertest integration', () => {
       { address: 'GLOW', score: 10 },
     ]);
     expect(mockService.getLeaderboard).toHaveBeenCalledWith(REPUTATION_LEADERBOARD_DEFAULT_LIMIT);
+    // #884: no intermediary (browser/proxy/CDN) should cache a reputation read on its own.
+    expect(response.headers['cache-control']).toBe('no-store');
   });
 
   it('GET /reputation/leaderboard?limit=1 forwards the parsed limit', async () => {
@@ -208,6 +210,8 @@ describe('ReputationController Supertest integration', () => {
 
     expect(response.body).toMatchObject({ address: 'GABC', score: 42.5 });
     expect(mockService.getScore).toHaveBeenCalledWith('GABC');
+    // #884: no intermediary (browser/proxy/CDN) should cache a reputation read on its own.
+    expect(response.headers['cache-control']).toBe('no-store');
   });
 
   it('routes /reputation/leaderboard to the leaderboard handler, not :address', async () => {
@@ -236,6 +240,8 @@ describe('ReputationController Supertest integration', () => {
 
       expect(response.body).toMatchObject({ address: 'GABC', score: 12.5 });
       expect(mockService.getScoreBreakdown).toHaveBeenCalledWith('GABC');
+      // #884: no intermediary (browser/proxy/CDN) should cache a reputation read on its own.
+      expect(response.headers['cache-control']).toBe('no-store');
     });
 
     it('returns 403 for an authenticated caller who is not the owner', async () => {

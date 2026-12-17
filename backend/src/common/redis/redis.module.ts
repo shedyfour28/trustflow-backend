@@ -52,6 +52,21 @@ export function createRedisClient(
     return null;
   }
 
+  // #1046: Build TLS options from environment configuration
+  const tlsOptions: any = {};
+  if (url.startsWith('rediss://')) {
+    // Parse TLS configuration from environment
+    tlsOptions.rejectUnauthorized = config.REDIS_TLS_REJECT_UNAUTHORIZED ?? true;
+    if (config.REDIS_TLS_CA) {
+      try {
+        const fs = require('fs');
+        tlsOptions.ca = fs.readFileSync(config.REDIS_TLS_CA, 'utf-8');
+      } catch (err) {
+        logger.warn(`Failed to read REDIS_TLS_CA file: ${err}`);
+      }
+    }
+  }
+
   const client = new Redis(url, {
     maxRetriesPerRequest: 3,
     // Without this a command on an unreachable Redis waits out the whole retry/backoff
@@ -75,6 +90,7 @@ export function createRedisClient(
       return true;
     },
     lazyConnect: true,
+    ...(Object.keys(tlsOptions).length > 0 && { tls: tlsOptions }),
   });
 
   client.on('error', err => logger.error(`Redis client error: ${err.message}`, err.stack));
@@ -151,4 +167,4 @@ export function createRedisClient(
   ],
   exports: [REDIS_CLIENT, DistributedLockService],
 })
-export class RedisModule {}
+export class RedisModule { }

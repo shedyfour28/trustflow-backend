@@ -14,6 +14,14 @@ This integration sends webhook notifications to a Discord channel whenever a dis
 6. Copy the Webhook URL
 
 ### 2. Configure Environment Variable
+/**
+ * Sum a list of XLM amount strings and return the result as a normalized decimal string.
+ * Delegates to the shared BigNumber implementation so sums are exact and truncate (never
+ * round) at 7 decimal places, matching the on-chain stroop conversion.
+ */
+export function sumAmounts(amounts: string[]): string {
+  return sumXlmAmounts(amounts.map(a => a || '0'));
+}
 
 Add the Discord webhook URL to your `.env` file:
 

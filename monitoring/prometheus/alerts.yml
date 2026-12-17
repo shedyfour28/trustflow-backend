@@ -1,0 +1,31 @@
+# Alerting rules for local/dev use with monitoring/docker-compose.monitoring.yml.
+# Not wired to an Alertmanager here (none is provisioned in this repo) — these
+# rules are evaluated and exposed on Prometheus's own /alerts page so the
+# Soroban indexer's backlog is visible and alertable instead of silent (#894).
+groups:
+  - name: soroban-indexer
+    rules:
+      - alert: SorobanIndexerLagHigh
+        expr: soroban_indexer_ledger_lag > 500
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Soroban event indexer is falling behind the chain tip'
+          description: >-
+            soroban_indexer_ledger_lag has been above 500 ledgers for 5+
+            minutes. The indexer may be stalled or too slow to keep up with
+            incoming events, and /events/soroban responses may go stale.
+
+      - alert: SorobanIndexerLosingEvents
+        expr: increase(soroban_indexer_lost_ledgers_total[15m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Soroban event indexer permanently lost events'
+          description: >-
+            soroban_indexer_lost_ledgers_total increased in the last 15
+            minutes, meaning the indexer's cursor fell behind the RPC node's
+            retention window and events in that ledger range are gone for
+            good, not just delayed. Increase poll frequency, widen the RPC's
+            retention window, or add a backfill from an archival source.

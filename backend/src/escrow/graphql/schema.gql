@@ -80,7 +80,6 @@ type UserProfile {
   bio: String
   completedJobs: Float!
   createdAt: String!
-  email: String
   id: ID!
   isVerified: Boolean!
   lastActiveAt: String

@@ -21,3 +21,11 @@ export class VerifyDto {
   @IsNotEmpty()
   signature!: string;
 }
+
+/** Rejects an empty wallet/challenge identifier before the first write (#1177). */
+export function assertNonEmptyVerifyIdentifier(identifier: string | undefined): string {
+  if (!identifier || identifier.trim().length === 0) {
+    throw new Error('Verification identifier must not be empty');
+  }
+  return identifier.trim();
+}

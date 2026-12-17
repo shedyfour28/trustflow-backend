@@ -1,4 +1,5 @@
-import { Controller, Get, Post, Param, Body, UseGuards, NotFoundException } from '@nestjs/common';
+import { Controller, Get, Header, Post, Param, Body, UseGuards, NotFoundException } from '@nestjs/common';
+import { formatReconciliationReportCsv } from './escrow-reconciliation-csv.util';
 import { ApiTags, ApiOperation, ApiParam, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { EscrowReconciliationService } from './escrow-reconciliation.service';
 import { RunReconciliationDto, ReconciliationRunResponseDto } from './escrow-reconciliation.dto';
@@ -47,5 +48,28 @@ export class EscrowReconciliationController {
     const run = await this.reconciliationService.findById(runId);
     if (!run) throw new NotFoundException(`Reconciliation run ${runId} not found`);
     return run;
+  }
+
+  @Get('runs/:runId/export')
+  @Header('Content-Type', 'text/csv; charset=utf-8')
+  @ApiOperation({ summary: 'Export a reconciliation run report as RFC 4180 CSV (admin only)' })
+  @ApiParam({ name: 'runId', example: 'recon-1234567890-abcd1234' })
+  @ApiResponse({ status: 200, description: 'RFC 4180 escaped CSV reconciliation report' })
+  @ApiResponse({ status: 404, description: 'Run not found' })
+  async exportRunCsv(@Param('runId') runId: string): Promise<string> {
+    const run = await this.reconciliationService.findById(runId);
+    if (!run) throw new NotFoundException(`Reconciliation run ${runId} not found`);
+    const drifts = Array.isArray((run as any).drifts) ? (run as any).drifts : [];
+    return formatReconciliationReportCsv(
+      drifts.map((drift: any) => ({
+        runId,
+        escrowId: drift.escrowId ?? '',
+        contractEscrowId: drift.contractEscrowId ?? '',
+        status: drift.action ?? drift.status ?? '',
+        driftType: drift.driftType ?? '',
+        notes: drift.notes ?? drift.reason ?? '',
+        createdAt: drift.detectedAt ?? (run as any).completedAt ?? '',
+      })),
+    );
   }
 }

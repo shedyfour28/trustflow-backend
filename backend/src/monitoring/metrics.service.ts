@@ -36,6 +36,15 @@ export const DEFAULT_DURATION_BUCKETS_SECONDS = [
   0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10,
 ];
 
+/**
+ * #888: HTTP request latency buckets, extended past 500ms with finer resolution in the
+ * 100ms-2s range (where most production P95/P99 values land under load) and a 10s ceiling,
+ * so `histogram_quantile` has enough resolution instead of collapsing slow requests into +Inf.
+ */
+export const HTTP_DURATION_BUCKETS_SECONDS = [
+  0.005, 0.01, 0.025, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.75, 1, 1.5, 2, 3, 5, 7.5, 10,
+];
+
 @Injectable()
 export class MetricsService {
   private counters = new Map<string, Counter>();

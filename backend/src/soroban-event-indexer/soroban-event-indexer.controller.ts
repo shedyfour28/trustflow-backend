@@ -18,15 +18,26 @@ export class SorobanEventIndexerController {
     type: Number,
     description: `Max events to return (default ${DEFAULT_EVENT_LIMIT}, max ${MAX_EVENT_LIMIT})`,
   })
+  @ApiQuery({
+    name: 'cursor',
+    required: false,
+    type: String,
+    description:
+      'Opaque pagination cursor from a previous response, taken from its last events cursor field. Returns events strictly after it.',
+  })
   @ApiResponse({ status: 200, description: 'List of indexed events' })
-  getEvents(@Query('limit') limit?: string) {
+  getEvents(@Query('limit') limit?: string, @Query('cursor') cursor?: string) {
     const parsedLimit = limit === undefined ? DEFAULT_EVENT_LIMIT : Number.parseInt(limit, 10);
 
     if (
       limit === undefined ||
-      (limit !== undefined && limit.trim() !== '' && /^\d+$/.test(limit.trim()) && parsedLimit >= 1 && parsedLimit <= MAX_EVENT_LIMIT)
+      (limit !== undefined &&
+        limit.trim() !== '' &&
+        /^\d+$/.test(limit.trim()) &&
+        parsedLimit >= 1 &&
+        parsedLimit <= MAX_EVENT_LIMIT)
     ) {
-      return this.indexerService.getEvents(parsedLimit);
+      return this.indexerService.getEvents(parsedLimit, cursor);
     }
 
     throw new BadRequestException(

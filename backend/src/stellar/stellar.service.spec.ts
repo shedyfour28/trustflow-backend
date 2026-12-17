@@ -61,5 +61,20 @@ describe('StellarService', () => {
       expect(result).toBe(true);
       expect(loadAccountSpy).toHaveBeenCalledTimes(2);
     });
+
+    // #900: a single transient 504 from a load-balanced Horizon endpoint must not bubble up
+    // to the caller — withFailover already retries any non-404 error, so this locks that
+    // behavior in explicitly for the exact scenario the issue describes.
+    it('retries once on a transient 504 and returns the result from the following attempt', async () => {
+      const loadAccountSpy = jest
+        .spyOn(Horizon.Server.prototype, 'loadAccount')
+        .mockRejectedValueOnce({ response: { status: 504 }, message: 'Gateway Timeout' })
+        .mockResolvedValueOnce({} as never);
+
+      const result = await service.isAddressActive('GADDR');
+
+      expect(result).toBe(true);
+      expect(loadAccountSpy).toHaveBeenCalledTimes(2);
+    });
   });
 });

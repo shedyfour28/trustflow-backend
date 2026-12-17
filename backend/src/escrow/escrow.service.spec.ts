@@ -2,11 +2,13 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { Logger, ServiceUnavailableException } from '@nestjs/common';
 import {
   EscrowService,
+  ESCROW_EVENTS,
   ESCROW_PERSISTENCE_FALLBACK_METRIC,
   ESCROW_TRANSACTION_INCONSISTENT_METRIC,
 } from './escrow.service';
 import { REDIS_CLIENT } from '../common/redis/redis.module';
 import { MetricsService } from '../monitoring/metrics.service';
+import { OutboxService } from '../outbox/outbox.service';
 import { makeFakeRedisClient } from '../testing/fake-redis-client';
 import { CreateEscrowSchema } from './escrow.dto';
 
@@ -558,6 +560,56 @@ describe('EscrowService', () => {
           'Escrow not found',
         );
       });
+
+      it('does not emit an outbox event for a non-terminal correction', async () => {
+        const outbox = { create: jest.fn(), append: jest.fn(), appendToTransaction: jest.fn() };
+        const withOutbox = await Test.createTestingModule({
+          providers: [
+            EscrowService,
+            { provide: REDIS_CLIENT, useValue: makeFakeRedisClient() },
+            { provide: MetricsService, useValue: { increment: jest.fn() } },
+            { provide: OutboxService, useValue: outbox },
+          ],
+        }).compile();
+        const svc = withOutbox.get<EscrowService>(EscrowService);
+        const escrow = await svc.create(DEPOSITOR, BENEFICIARY, AMOUNT);
+        outbox.create.mockClear();
+
+        await svc.correctStatus(escrow.id, { status: 'disputed', requiresManualReview: true });
+
+        expect(outbox.create).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['released', ESCROW_EVENTS.ESCROW_RELEASED],
+        ['cancelled', ESCROW_EVENTS.ESCROW_CANCELLED],
+      ] as const)(
+        'emits %s as an outbox event so reputation/notification consumers still run (#1034)',
+        async (status, expectedEventType) => {
+          const outbox = { create: jest.fn(), append: jest.fn(), appendToTransaction: jest.fn() };
+          const withOutbox = await Test.createTestingModule({
+            providers: [
+              EscrowService,
+              { provide: REDIS_CLIENT, useValue: makeFakeRedisClient() },
+              { provide: MetricsService, useValue: { increment: jest.fn() } },
+              { provide: OutboxService, useValue: outbox },
+            ],
+          }).compile();
+          const svc = withOutbox.get<EscrowService>(EscrowService);
+          const escrow = await svc.create(DEPOSITOR, BENEFICIARY, AMOUNT);
+          outbox.create.mockClear();
+
+          const corrected = await svc.correctStatus(escrow.id, { status });
+
+          expect(corrected.status).toBe(status);
+          expect(outbox.create).toHaveBeenCalledWith(
+            expectedEventType,
+            'escrow',
+            escrow.id,
+            expect.objectContaining({ status }),
+          );
+        },
+      );
     });
 
     // ─── findAll() ────────────────────────────────────────────────────────────

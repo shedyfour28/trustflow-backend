@@ -109,3 +109,15 @@ export const REPUTATION_WEIGHTS: Record<ReputationEventType, number> = {
 export const REPUTATION_MAX_AMOUNT_WEIGHT = 10;
 
 export const REPUTATION_LEADERBOARD_DEFAULT_LIMIT = 50;
+
+/**
+ * Sanity floor on the materialized score, applied when a contribution is added (#885). This is
+ * not the per-event penalty design — a single lost dispute is meant to be able to push a score
+ * negative, and that's covered by existing tests and left untouched — it only guards against
+ * unbounded drift for an address with an extreme, pathological number of dispute losses across
+ * many distinct counterparties (dampening alone doesn't bound this: a new counterparty each time
+ * keeps every contribution at full weight). Decay still pulls a floored score back toward zero
+ * over time exactly as it would any other negative score, so this is a backstop against a
+ * runaway minimum, not a redesign of the penalty itself.
+ */
+export const REPUTATION_SCORE_FLOOR = -10_000;

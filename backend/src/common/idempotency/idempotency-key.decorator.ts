@@ -9,3 +9,11 @@ export const IDEMPOTENT_KEY = 'idempotent';
  * the same key.
  */
 export const Idempotent = () => SetMetadata(IDEMPOTENT_KEY, true);
+
+/** Validates that an idempotency identifier is non-empty before the first write (#1187). */
+export function assertNonEmptyIdempotencyIdentifier(identifier: unknown): string {
+  if (typeof identifier !== 'string' || identifier.trim().length === 0) {
+    throw new Error('Idempotency identifier must be a non-empty string');
+  }
+  return identifier.trim();
+}

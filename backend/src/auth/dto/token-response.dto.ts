@@ -1,3 +1,8 @@
+/**
+ * Fields read and written by `TokenResponseDto` (#1176):
+ * - Writes serialized `accessToken`, `refreshToken`, `expiresIn`, and `tokenType` in auth HTTP responses.
+ * - Read by API clients and OpenAPI schema generation via `@ApiProperty` decorators.
+ */
 import { ApiProperty } from '@nestjs/swagger';
 
 export class TokenResponseDto {

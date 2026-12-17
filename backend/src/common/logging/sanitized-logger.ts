@@ -15,6 +15,21 @@ import { redactError, redactString, redactValue } from './redaction';
  * `...optionalParams` form exists so stack traces and objects can be passed positionally.
  * Those are scrubbed here rather than forwarded.
  */
+export type LogFormat = 'json' | 'pretty';
+
+/**
+ * Resolves the active log output format explicitly from `LOG_FORMAT` (falling back
+ * to `'json'` in production regardless of `process.stdout.isTTY`) so container
+ * runtimes that allocate a pseudo-TTY never break structured log aggregation (#1058).
+ */
+export function resolveLogFormat(env: NodeJS.ProcessEnv = process.env): LogFormat {
+  const explicit = env.LOG_FORMAT?.trim().toLowerCase();
+  if (explicit === 'json' || explicit === 'pretty') {
+    return explicit;
+  }
+  return env.NODE_ENV === 'production' ? 'json' : 'pretty';
+}
+
 export class SanitizedLogger implements LoggerService {
   constructor(private readonly context?: string) {}
 
@@ -75,7 +90,27 @@ export class SanitizedLogger implements LoggerService {
       return this.sanitise(param);
     });
 
+    const sanitisedMessage = this.sanitise(message);
+    if (resolveLogFormat() === 'json') {
+      const record: Record<string, unknown> = {
+        timestamp: new Date().toISOString(),
+        level,
+        context: this.context ?? '',
+        message: sanitisedMessage,
+      };
+      if (sanitisedParams.length > 0) {
+        record.params = sanitisedParams;
+      }
+      const line = `${JSON.stringify(record)}\n`;
+      if (level === 'error' || level === 'fatal') {
+        process.stderr.write(line);
+      } else {
+        process.stdout.write(line);
+      }
+      return;
+    }
+
     const target = new Logger(this.context ?? '');
-    target[level](this.sanitise(message), ...sanitisedParams);
+    target[level](sanitisedMessage, ...sanitisedParams);
   }
 }

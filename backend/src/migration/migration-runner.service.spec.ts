@@ -11,7 +11,10 @@ import {
 } from './migration.types';
 
 class FakeMigration extends SchemaMigration {
-  readonly name = 'fake-migration';
+  // Typed explicitly as `string` (not narrowed to the literal `'fake-migration'`) so a
+  // subclass declaring a different literal `name` doesn't conflict with this one — see
+  // DestructiveMigration below.
+  readonly name: string = 'fake-migration';
   readonly targetTable = 'fake_table';
   readonly description = 'Fake migration for testing the runner';
 
@@ -322,6 +325,69 @@ describe('MigrationRunnerService', () => {
       // `fake` (outer describe's FakeMigration) never overrides plannedContractSql.
       const run = await runner.run(fake.name, { batchSize: 4 });
       expect(run.status).toBe(MigrationStatus.COMPLETED);
+    });
+  });
+
+  describe('checksum drift warning (#882)', () => {
+    // Same name as FakeMigration, but a genuinely different expand() body — standing in for
+    // "the app restarted after this migration's source file was edited" rather than two
+    // instances of the exact same class, so its checksum actually differs from `fake`'s.
+    class EditedFakeMigration extends FakeMigration {
+      async expand(): Promise<void> {
+        this.expandCalls++;
+        if (this.failExpand) throw new Error('expand failed (edited)');
+      }
+    }
+
+    it('does not warn when the same migration runs again unchanged', async () => {
+      fake.totalRows = 2;
+      await runner.run(fake.name, { batchSize: 10 });
+
+      const errorSpy = jest.spyOn((runner as any).logger, 'error');
+      await runner.run(fake.name, { batchSize: 10 });
+
+      expect(errorSpy).not.toHaveBeenCalled();
+    });
+
+    it("warns loudly when the migration's code has changed since it last completed", async () => {
+      fake.totalRows = 2;
+      await runner.run(fake.name, { batchSize: 10 });
+
+      // A fresh registry/runner registered under the same name, sharing the same run-history
+      // store (same as a real app restart would, since the store is Redis-backed) — but with
+      // an edited migration body, standing in for a post-apply file edit.
+      const edited = new EditedFakeMigration();
+      const module: TestingModule = await Test.createTestingModule({
+        providers: [
+          MigrationRunnerService,
+          MigrationRegistryService,
+          { provide: MigrationStateStore, useValue: (runner as any).store },
+          { provide: MIGRATION_DEFINITIONS, useValue: [edited] },
+        ],
+      }).compile();
+      const editedRunner = module.get<MigrationRunnerService>(MigrationRunnerService);
+      const errorSpy = jest.spyOn((editedRunner as any).logger, 'error');
+
+      await editedRunner.run(edited.name, { batchSize: 10 });
+
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('content has changed since it was last applied'),
+      );
+    });
+
+    it('records the applied checksum on a completed run', async () => {
+      fake.totalRows = 2;
+      const run = await runner.run(fake.name, { batchSize: 10 });
+
+      const registry = (runner as any).registry as MigrationRegistryService;
+      expect(run.appliedChecksum).toBe(registry.getChecksum(fake.name));
+    });
+
+    it('records the applied checksum when manually marked as applied', async () => {
+      const run = await runner.markApplied(fake.name, { reason: 'Applied via console' });
+
+      const registry = (runner as any).registry as MigrationRegistryService;
+      expect(run.appliedChecksum).toBe(registry.getChecksum(fake.name));
     });
   });
 });

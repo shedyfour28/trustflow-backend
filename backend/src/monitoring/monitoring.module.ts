@@ -3,6 +3,7 @@ import { TerminusModule } from '@nestjs/terminus';
 import { HealthService } from './health.service';
 import { MetricsService } from './metrics.service';
 import { HealthController } from './health.controller';
+import { MetricsGuard } from './metrics.guard';
 import { MetricsHttpInterceptor } from './metrics-http.interceptor';
 import { RequestTimeoutInterceptor } from '../common/http/request-timeout.interceptor';
 import { DatabaseModule } from '../common/database/database.module';
@@ -20,6 +21,7 @@ import { StellarProtocolCompatibilityService } from './stellar-protocol-compatib
   providers: [
     HealthService,
     MetricsService,
+    MetricsGuard,
     MetricsHttpInterceptor,
     RequestTimeoutInterceptor,
     SorobanMetricsService,

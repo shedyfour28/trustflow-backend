@@ -28,6 +28,7 @@ import {
   ApiBearerAuth,
   ApiConsumes,
 } from '@nestjs/swagger';
+import { DEFAULT_PAGE_LIMIT } from '../common/pagination';
 import { ZodError } from 'zod';
 import { UserProfileService } from './user-profile.service';
 import {
@@ -41,6 +42,7 @@ import {
 } from './user-profile.dto';
 import { UserType, UserStatus } from './user-profile.entity';
 import { JwtAuthGuard } from '../auth/auth.guard';
+import { AdminGuard } from '../admin/admin.guard';
 import { S3StorageService } from './s3-storage.service';
 import { sniffImageMime } from './image-signature.util';
 import {
@@ -69,7 +71,7 @@ export class UserProfileController {
   constructor(
     private readonly userProfileService: UserProfileService,
     private readonly s3StorageService: S3StorageService,
-  ) {}
+  ) { }
 
   @Post()
   @UseGuards(JwtAuthGuard)
@@ -361,7 +363,7 @@ export class UserProfileController {
     @Query('limit') limit?: number,
   ) {
     const safeOffset = Math.max(0, Number(offset) || 0);
-    const safeLimit = Math.min(Math.max(1, Number(limit) || 20), 100);
+    const safeLimit = Math.min(Math.max(1, Number(limit) || DEFAULT_PAGE_LIMIT), 100);
     const page = await this.userProfileService.findAll({
       userType,
       status,
@@ -419,7 +421,7 @@ export class UserProfileController {
     }
 
     const safeOffset = Math.max(0, Number(offset) || 0);
-    const safeLimit = Math.min(Math.max(1, Number(limit) || 20), 100);
+    const safeLimit = Math.min(Math.max(1, Number(limit) || DEFAULT_PAGE_LIMIT), 100);
     const page = await this.userProfileService.search(validated.q, {
       offset: safeOffset,
       limit: safeLimit,
@@ -594,6 +596,7 @@ export class UserProfileController {
   })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   @ApiResponse({ status: 404, description: 'Profile not found' })
+  @ApiResponse({ status: 409, description: 'This wallet has already rated this profile' })
   async rateUser(
     @Param('id') id: string,
     @Body() dto: RateUserDto,
@@ -627,6 +630,32 @@ export class UserProfileController {
   @ApiResponse({ status: 404, description: 'Profile not found' })
   async verifyUser(@Param('id') id: string, @Req() req: AuthenticatedRequest) {
     return toProfileForViewer(await this.userProfileService.verifyUser(id), req.user.address);
+  }
+
+  @Post(':id/unverify')
+  @UseGuards(JwtAuthGuard, AdminGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: "Revoke a user profile's verification",
+    description:
+      'Revokes a previously granted verification badge, e.g. once an admin learns the ' +
+      'underlying verification criteria is no longer met. Admin only.',
+  })
+  @ApiParam({
+    name: 'id',
+    description: 'Profile ID',
+  })
+  @ApiResponse({
+    status: 200,
+    description:
+      'Verification revoked successfully. The email address is only included when the ' +
+      'caller owns the profile.',
+  })
+  @ApiResponse({ status: 401, description: 'Unauthorized' })
+  @ApiResponse({ status: 403, description: 'Admin access required' })
+  @ApiResponse({ status: 404, description: 'Profile not found' })
+  async unverifyUser(@Param('id') id: string, @Req() req: AuthenticatedRequest) {
+    return toProfileForViewer(await this.userProfileService.unverifyUser(id), req.user.address);
   }
 
   @Post(':id/avatar')

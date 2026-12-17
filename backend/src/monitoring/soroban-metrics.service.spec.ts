@@ -114,4 +114,29 @@ describe('SorobanMetricsService', () => {
       expect(output).toMatch(new RegExp(`${SOROBAN_METRICS.INDEXER_LEDGER_LAG}.* 0`));
     });
   });
+
+  describe('recordLostLedgers', () => {
+    it('increments the lost-ledgers counter by the given count', () => {
+      service.recordLostLedgers(149);
+
+      const output = metrics.toPrometheus();
+      expect(output).toMatch(new RegExp(`${SOROBAN_METRICS.INDEXER_LOST_LEDGERS_TOTAL}.* 149`));
+    });
+
+    it('accumulates across multiple losses', () => {
+      service.recordLostLedgers(10);
+      service.recordLostLedgers(5);
+
+      const output = metrics.toPrometheus();
+      expect(output).toMatch(new RegExp(`${SOROBAN_METRICS.INDEXER_LOST_LEDGERS_TOTAL}.* 15`));
+    });
+
+    it('ignores non-positive counts', () => {
+      service.recordLostLedgers(0);
+      service.recordLostLedgers(-5);
+
+      const output = metrics.toPrometheus();
+      expect(output).not.toContain(SOROBAN_METRICS.INDEXER_LOST_LEDGERS_TOTAL);
+    });
+  });
 });

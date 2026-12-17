@@ -17,6 +17,7 @@ import { randomUUID } from 'crypto';
 import { config } from '../config/env.config';
 import { parseAmount, normalizeAmount } from '../common/amount';
 import { excludeSoftDeleted } from '../common/database/soft-delete';
+import { DEFAULT_PAGE_LIMIT } from '../common/pagination';
 
 export interface UserProfile {
   id: string;
@@ -28,6 +29,8 @@ export interface UserProfile {
   email?: string;
   rating: number;
   ratingCount: number;
+  /** Wallet addresses that have already rated this profile — see `rateUser()` (#897). */
+  ratedBy?: string[];
   completedJobs: number;
   status: UserStatus;
   skills?: string[];
@@ -77,13 +80,13 @@ export class UserProfileService implements OnModuleInit {
   constructor(
     @Optional() @Inject(REDIS_CLIENT) private readonly redis: Redis | null = null,
     @Optional() private readonly metrics?: MetricsService,
-  ) {}
+  ) { }
 
   onModuleInit(): void {
     if (!this.redis && config.NODE_ENV === 'production') {
       throw new Error(
         'UserProfileService requires REDIS_URL to be configured in production — refusing to ' +
-          'start with per-instance in-memory storage, which would silently diverge across instances.',
+        'start with per-instance in-memory storage, which would silently diverge across instances.',
       );
     }
   }
@@ -192,7 +195,7 @@ export class UserProfileService implements OnModuleInit {
 
     const total = profiles.length;
     const offset = filters?.offset ?? 0;
-    const limit = filters?.limit ?? 20;
+    const limit = filters?.limit ?? DEFAULT_PAGE_LIMIT;
     const data = profiles.slice(offset, offset + limit);
     return { data, total };
   }
@@ -248,9 +251,18 @@ export class UserProfileService implements OnModuleInit {
   /**
    * Rate a user profile
    * Updates the overall rating using a weighted average
+   *
+   * Rejects a second rating from the same wallet (#897): without this, a client retrying a
+   * submission it isn't sure went through (e.g. after a perceived timeout) would count as a
+   * second, independent data point and skew both `rating` and `ratingCount`.
    */
   async rateUser(id: string, dto: RateUserDto): Promise<UserProfile> {
     const profile = await this.findById(id);
+
+    const ratedBy = profile.ratedBy ?? [];
+    if (ratedBy.includes(dto.walletAddress)) {
+      throw new ConflictException('This wallet has already rated this profile');
+    }
 
     // Calculate new rating using weighted average
     const totalRating = profile.rating * profile.ratingCount;
@@ -259,6 +271,7 @@ export class UserProfileService implements OnModuleInit {
 
     profile.rating = Math.round(newRating * 100) / 100; // Round to 2 decimal places
     profile.ratingCount = newRatingCount;
+    profile.ratedBy = [...ratedBy, dto.walletAddress];
     profile.updatedAt = new Date().toISOString();
 
     await this.persist(profile);
@@ -316,6 +329,23 @@ export class UserProfileService implements OnModuleInit {
   }
 
   /**
+   * Revoke a previously granted verification badge (#895).
+   *
+   * Verification had no way back out: once `isVerified` was set, nothing in this codebase
+   * could ever clear it again, so a wallet that later stopped meeting the verification
+   * criteria (e.g. a revoked external attestation) kept the badge forever. This gives an
+   * admin an explicit path to revoke it once they learn — through whatever out-of-band
+   * process surfaces that — that a wallet no longer qualifies.
+   */
+  async unverifyUser(id: string): Promise<UserProfile> {
+    const profile = await this.findById(id);
+    profile.isVerified = false;
+    profile.updatedAt = new Date().toISOString();
+    await this.persist(profile);
+    return profile;
+  }
+
+  /**
    * Update last active timestamp
    */
   async updateLastActive(id: string): Promise<void> {
@@ -363,7 +393,7 @@ export class UserProfileService implements OnModuleInit {
 
     const total = matches.length;
     const offset = options?.offset ?? 0;
-    const limit = options?.limit ?? 20;
+    const limit = options?.limit ?? DEFAULT_PAGE_LIMIT;
     const data = matches.slice(offset, offset + limit);
     return { data, total };
   }
@@ -454,7 +484,7 @@ export class UserProfileService implements OnModuleInit {
     this.metrics?.increment(USER_PROFILE_PERSISTENCE_FALLBACK_METRIC, { operation });
     this.logger.error(
       `Redis unavailable for userProfile.${operation}, falling back to per-instance memory ` +
-        '(multi-instance state will diverge until Redis recovers)',
+      '(multi-instance state will diverge until Redis recovers)',
       err instanceof Error ? err.stack : String(err),
     );
   }

@@ -16,6 +16,7 @@ export interface PaginationQuery {
   page?: number;
   limit?: number;
   pageSize?: number;
+  direction?: 'forward' | 'backward';
 }
 
 export class PaginationDto {
@@ -77,9 +78,16 @@ export function normalizePagination(query: PaginationQuery = {}): Required<Pagin
 
 export function paginate<T>(items: T[], query: PaginationQuery = {}): PaginatedResponse<T> {
   const { page, limit } = normalizePagination(query);
+  const direction = query.direction ?? 'forward';
+
+  let sorted = items;
+  if (direction === 'backward') {
+    sorted = [...items].reverse();
+  }
+
   const start = (page - 1) * limit;
   return {
-    items: items.slice(start, start + limit),
+    items: sorted.slice(start, start + limit),
     total: items.length,
     page,
     limit,

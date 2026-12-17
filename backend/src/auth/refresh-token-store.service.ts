@@ -1,11 +1,13 @@
-import { Injectable, Inject } from '@nestjs/common';
+import { Injectable, Inject, Optional } from '@nestjs/common';
 import { SanitizedLogger } from '../common/logging/sanitized-logger';
 import { Redis } from 'ioredis';
 import { REDIS_CLIENT } from '../common/redis/redis.module';
 import * as crypto from 'crypto';
+import { NotificationService } from '../notification/notification.service';
 
 const REFRESH_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days
 const ACCESS_TOKEN_TTL_SECONDS = 3600; // 1 hour
+const TOMBSTONE_TTL_SECONDS = 300; // mirrors the Redis-backed tombstone window above
 
 @Injectable()
 export class RefreshTokenStoreService {
@@ -13,12 +15,19 @@ export class RefreshTokenStoreService {
   private readonly inMemoryTokens = new Map<string, { issuedAt: number; familyId: string }>();
   private readonly inMemoryFamilies = new Map<string, Set<string>>();
   private readonly inMemoryActiveJti = new Map<string, { jti: string; expiresAt: number }>();
+  private readonly inMemoryTombstones = new Map<
+    string,
+    { address: string; familyId: string; expiresAt: number }
+  >();
 
   private get redis(): Redis | null {
     return this.redisClient;
   }
 
-  constructor(@Inject(REDIS_CLIENT) private readonly redisClient: Redis | null) {}
+  constructor(
+    @Inject(REDIS_CLIENT) private readonly redisClient: Redis | null,
+    @Optional() private readonly notificationService?: NotificationService,
+  ) {}
 
   async issueRefreshToken(
     address: string,
@@ -76,6 +85,7 @@ export class RefreshTokenStoreService {
             `Refresh token reuse detected for ${this.maskAddress(address)}, revoking family ${parsed.familyId}`,
           );
           await this.revokeTokenFamily(address, parsed.familyId);
+          await this.notifyReuseDetected(address);
           return { valid: false, shouldRevoke: true };
         }
 
@@ -117,6 +127,16 @@ export class RefreshTokenStoreService {
       }
     }
 
+    const tombstone = this.inMemoryTombstones.get(token);
+    if (tombstone && tombstone.expiresAt > Date.now()) {
+      this.logger.warn(
+        `Refresh token reuse detected for ${this.maskAddress(address)}, revoking family ${tombstone.familyId}`,
+      );
+      await this.revokeTokenFamily(address, tombstone.familyId);
+      await this.notifyReuseDetected(address);
+      return { valid: false, shouldRevoke: true };
+    }
+
     const entry = this.inMemoryTokens.get(token);
     if (!entry) {
       return { valid: false };
@@ -138,10 +158,33 @@ export class RefreshTokenStoreService {
     }
 
     this.inMemoryTokens.delete(token);
+    this.inMemoryTombstones.set(token, {
+      address,
+      familyId: entry.familyId,
+      expiresAt: Date.now() + TOMBSTONE_TTL_SECONDS * 1000,
+    });
     this.inMemoryTokens.set(newToken, { issuedAt: Date.now(), familyId: entry.familyId });
     family.add(newToken);
 
     return { valid: true, newToken, familyId: entry.familyId };
+  }
+
+  /**
+   * Alerts the wallet that a rotated refresh token was replayed (#1035) — the strongest signal
+   * available that a refresh token was stolen, since a legitimate client never reuses one it has
+   * already exchanged for a newer one. Best-effort: a failed/skipped notification must not stop
+   * the family from being revoked, which is why this is called after `revokeTokenFamily` rather
+   * than guarding it.
+   */
+  private async notifyReuseDetected(address: string): Promise<void> {
+    if (!this.notificationService) return;
+    try {
+      await this.notificationService.notifyRefreshTokenReuseDetected(address);
+    } catch (err) {
+      this.logger.warn(
+        `Failed to notify ${this.maskAddress(address)} of refresh token reuse: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   /**

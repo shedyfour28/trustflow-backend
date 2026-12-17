@@ -83,3 +83,11 @@ export function getTimeUntilDeadline(deadline: Date | string): number {
 export function isDeadlinePassed(deadline: Date | string): boolean {
   return getTimeUntilDeadline(deadline) <= 0;
 }
+
+/** Fails fast at startup if a required date/timezone setting is missing (#1184). */
+export function assertRequiredDateSetting(value: string | undefined, name = 'TZ'): string {
+  if (!value || value.trim().length === 0) {
+    throw new Error(`Missing required date configuration setting: ${name}`);
+  }
+  return value.trim();
+}

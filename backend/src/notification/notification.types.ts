@@ -4,6 +4,7 @@ export enum NotificationType {
   DISPUTE_VOTE_CAST = 'dispute_vote_cast',
   DISPUTE_VERDICT_REACHED = 'dispute_verdict_reached',
   DISPUTE_PAYOUT_EXECUTED = 'dispute_payout_executed',
+  DELIVERABLE_COMMENT_ADDED = 'deliverable_comment_added',
 }
 
 export interface NotificationPayload {

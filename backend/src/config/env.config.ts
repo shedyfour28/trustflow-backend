@@ -70,15 +70,24 @@ const EnvSchema = z
     // JWT_SECRET is required in production but may fall back to a clearly-marked
     // test-only default in non-production environments so local dev/test can boot
     // without a real secret. Production without a secret must fail fast.
-    JWT_SECRET: z.string().optional(),
+    JWT_SECRET: z.string().trim().min(1, 'JWT_SECRET must not be an empty string').optional(),
     JWT_SECRET_PREVIOUS: z
       .string()
+      .trim()
+      .min(1, 'JWT_SECRET_PREVIOUS must not be an empty string')
       .optional()
       .describe('Previous JWT signing secret kept active during a rotation overlap window'),
     ADMIN_ADDRESSES: z
       .string()
       .optional()
       .describe('Comma-separated list of Stellar addresses with admin access'),
+    // #889: /metrics exposes internal operational detail (queue depths, per-route latency,
+    // error rates) and must not be reachable by an unauthenticated caller. Required in
+    // production; falls back to open access in development/test for local scraping.
+    METRICS_AUTH_TOKEN: z
+      .string()
+      .optional()
+      .describe('Bearer token required on GET /metrics; required in production'),
     // #991: base URL of the admin dashboard, used to build a direct per-escrow deep link
     // ({ADMIN_DASHBOARD_URL}/escrows/{contractEscrowId}) in reconciliation drift alerts, so
     // responders don't have to manually copy an escrow ID and navigate to it themselves.
@@ -99,6 +108,11 @@ const EnvSchema = z
     // Stellar failover endpoints (comma-separated URLs)
     STELLAR_HORIZON_ENDPOINTS: z.string().optional(),
     SOROBAN_RPC_ENDPOINTS: z.string().optional(),
+    VALIDATE_NETWORK_ON_STARTUP: optionalBool().describe(
+      "Query each configured Soroban RPC endpoint's own reported network passphrase at " +
+        'startup and refuse to boot on a mismatch with STELLAR_NETWORK (#901). Defaults to ' +
+        'enabled outside NODE_ENV=test.',
+    ),
     SOROBAN_START_LEDGER: z.coerce
       .number()
       .int()
@@ -125,6 +139,22 @@ const EnvSchema = z
       .positive()
       .default(5000)
       .describe('Timeout (ms) for Stellar endpoint health checks'),
+
+    // #890: dependency health-alert cadence. Alerts fire on a state transition
+    // (healthy→unhealthy, unhealthy→healthy) plus an infrequent reminder while a dependency
+    // stays down, instead of a fresh alert on every poll of the interval below.
+    HEALTH_ALERT_INTERVAL_MS: z.coerce
+      .number()
+      .int()
+      .nonnegative()
+      .default(30_000)
+      .describe('How often dependency health is polled for alerting; 0 disables the monitor'),
+    HEALTH_ALERT_REMINDER_MS: z.coerce
+      .number()
+      .int()
+      .positive()
+      .default(30 * 60 * 1000)
+      .describe('Minimum time between repeated alerts for a dependency that stays unhealthy'),
 
     // Soroban RPC protocol version compatibility range (#980). The RPC node's reported
     // `protocolVersion` (from `getNetwork()`) is checked against this range at startup and on
@@ -160,6 +190,21 @@ const EnvSchema = z
           'Max time a single Redis command may wait for a reply before it is rejected, so a stalled Redis costs milliseconds instead of seconds of retries',
         ),
     ),
+    // #1046: Redis TLS configuration
+    REDIS_TLS_REJECT_UNAUTHORIZED: z.preprocess(
+      blankToUndefined,
+      z.enum(['true', 'false'])
+        .default('true')
+        .transform(v => v === 'true')
+        .describe(
+          'Whether to reject Redis TLS connections with self-signed certificates. ' +
+          'Default true (strict) for production. Set to false only for staging/local with self-signed certs.',
+        ),
+    ),
+    REDIS_TLS_CA: optionalString().describe(
+      'Optional CA certificate path for Redis TLS connections. ' +
+      'When provided, used to verify the Redis server certificate.',
+    ),
 
     // Database Configuration (PostgreSQL)
     DATABASE_URL: z
@@ -170,8 +215,8 @@ const EnvSchema = z
       .optional()
       .describe(
         'Comma-separated list of read-replica connection strings. ' +
-          'When set, DatabaseService routes read-only queries (queryRead) to replicas ' +
-          'in a round-robin fashion and all writes to the primary pool.',
+        'When set, DatabaseService routes read-only queries (queryRead) to replicas ' +
+        'in a round-robin fashion and all writes to the primary pool.',
       ),
 
     // Monitoring & Observability
@@ -232,7 +277,7 @@ const EnvSchema = z
       .preprocess(blankToUndefined, z.string().url().optional())
       .describe(
         'OTLP gRPC/HTTP endpoint for the trace exporter ' +
-          '(e.g. http://otel-collector:4318). Required when OTEL_ENABLED=true.',
+        '(e.g. http://otel-collector:4318). Required when OTEL_ENABLED=true.',
       ),
     OTEL_TRACES_SAMPLER_RATIO: z.coerce
       .number()
@@ -241,7 +286,7 @@ const EnvSchema = z
       .default(1)
       .describe(
         'Fraction of traces to sample (0.0–1.0). ' +
-          '1.0 = sample everything (default), 0.1 = 10 % of traces.',
+        '1.0 = sample everything (default), 0.1 = 10 % of traces.',
       ),
 
     // Discord Integration
@@ -345,6 +390,26 @@ const EnvSchema = z
       .describe(
         'Maximum number of run records to retain per migration name, even within the TTL window. Default 50.',
       ),
+    // Admin audit log retention (#1032): the audit_logs table is append-only and otherwise
+    // grows without bound, degrading recent-activity queries over time.
+    AUDIT_LOG_RETENTION_DAYS: z.coerce
+      .number()
+      .int()
+      .positive()
+      .default(180)
+      .describe(
+        'How long an audit log entry stays in the hot `audit_logs` table before being moved ' +
+          'to `audit_logs_archive` by the daily retention sweep. Default 180 days (~6 months).',
+      ),
+    AUDIT_LOG_ARCHIVE_BATCH_SIZE: z.coerce
+      .number()
+      .int()
+      .positive()
+      .default(500)
+      .describe(
+        'Rows moved from `audit_logs` to `audit_logs_archive` per batch during the retention ' +
+          'sweep, so a large backlog does not hold one long-running transaction.',
+      ),
     NOTIFICATION_TIMEOUT_MS: z.coerce
       .number()
       .int()
@@ -352,7 +417,7 @@ const EnvSchema = z
       .default(10_000)
       .describe(
         'Timeout (ms) for outbound email/push notification requests before the attempt is ' +
-          'aborted and classified as a retryable transient failure (#975). Default 10s.',
+        'aborted and classified as a retryable transient failure (#975). Default 10s.',
       ),
     WEBHOOK_TIMEOUT_MS: z.coerce.number().int().positive().default(10_000),
     WEBHOOK_RELAY_BATCH_SIZE: z.coerce.number().int().positive().default(50),
@@ -365,7 +430,7 @@ const EnvSchema = z
       .default(24 * 60 * 60 * 1000)
       .describe(
         "How long a webhook subscription's previous signing secret stays accepted " +
-          '(dual-signed alongside the new one) after a secret rotation (#984). Default 24 hours.',
+        '(dual-signed alongside the new one) after a secret rotation (#984). Default 24 hours.',
       ),
     OUTBOX_RELAY_INTERVAL_MS: z.coerce.number().int().nonnegative().default(1000),
     OUTBOX_RELAY_BATCH_SIZE: z.coerce.number().int().positive().default(100),
@@ -411,13 +476,13 @@ const EnvSchema = z
       .preprocess(blankToUndefined, z.string().url().optional())
       .describe(
         'Custom S3-compatible endpoint URL (e.g. MinIO, Cloudflare R2). ' +
-          'Leave unset to use the standard AWS endpoint.',
+        'Leave unset to use the standard AWS endpoint.',
       ),
     S3_PUBLIC_URL_BASE: z
       .preprocess(blankToUndefined, z.string().url().optional())
       .describe(
         'Base URL for public object access (e.g. CDN prefix). ' +
-          'When set, returned avatar URLs use this prefix instead of the signed URL.',
+        'When set, returned avatar URLs use this prefix instead of the signed URL.',
       ),
 
     // Arweave Configuration
@@ -462,6 +527,16 @@ const EnvSchema = z
     GIG_EXPIRY_SWEEP_MAX_GIGS: optionalPositiveInt().describe(
       'Cap on gigs to expire per sweep; continuing on next tick if more remain. Prevents monopolising a tick. Default unlimited.',
     ),
+
+    // Logging Configuration
+    LOG_LEVEL: z
+      .enum(['error', 'warn', 'log', 'debug', 'verbose'])
+      .optional()
+      .describe(
+        'Minimum log level to output (error|warn|log|debug|verbose). ' +
+          'Invalid values are rejected at startup to prevent silent debug logging in production. ' +
+          'Defaults to environment-appropriate level.',
+      ),
   })
   .superRefine((data, ctx) => {
     const issue = (path: string, message: string) =>
@@ -563,6 +638,29 @@ const EnvSchema = z
       issue('JWT_SECRET_PREVIOUS', 'JWT_SECRET_PREVIOUS must differ from JWT_SECRET');
     }
 
+    if (isProduction) {
+      const metricsToken = data.METRICS_AUTH_TOKEN;
+      if (!metricsToken || metricsToken.trim() === '') {
+        issue('METRICS_AUTH_TOKEN', 'METRICS_AUTH_TOKEN is required in production');
+      } else if (PLACEHOLDER_JWT_SECRETS.has(metricsToken.trim().toLowerCase())) {
+        issue(
+          'METRICS_AUTH_TOKEN',
+          'METRICS_AUTH_TOKEN must not be a placeholder value in production',
+        );
+      } else if (metricsToken.length < 16) {
+        issue(
+          'METRICS_AUTH_TOKEN',
+          'METRICS_AUTH_TOKEN must be at least 16 characters in production',
+        );
+      }
+    } else if (
+      data.METRICS_AUTH_TOKEN !== undefined &&
+      data.METRICS_AUTH_TOKEN !== '' &&
+      data.METRICS_AUTH_TOKEN.length < 16
+    ) {
+      issue('METRICS_AUTH_TOKEN', 'METRICS_AUTH_TOKEN must be at least 16 characters for security');
+    }
+
     // Apply network-appropriate defaults for Stellar RPC URLs if not explicitly provided
     if (!data.STELLAR_HORIZON_URL) {
       data.STELLAR_HORIZON_URL = isPublicNetwork
@@ -614,6 +712,13 @@ export type EnvConfig = z.infer<typeof EnvSchema>;
 export const TEST_ONLY_JWT_SECRET =
   'test-only-jwt-secret-for-development-and-test-do-not-use-in-production';
 export const JWT_ALGORITHM = 'HS256' as const;
+/**
+ * Scopes every token this backend mints and verifies to this API surface (#1038). Checked
+ * both during JWT verification (`JwtStrategy`'s passport-jwt `audience` option) and again,
+ * independently of role-based authorization, by `AdminGuard` — so admin-route safety never
+ * rests solely on the role check never having a gap.
+ */
+export const JWT_AUDIENCE = 'trustflow-backend-api' as const;
 
 let validatedConfig: EnvConfig | null = null;
 
@@ -649,7 +754,7 @@ export function validateEnv(): EnvConfig {
 
       throw new Error(
         `Environment variable validation failed:\n${errorMessage}\n\n` +
-          `Fix the above issues in your .env file or environment configuration.`,
+        `Fix the above issues in your .env file or environment configuration.`,
       );
     }
     throw error;

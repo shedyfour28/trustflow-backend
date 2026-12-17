@@ -7,9 +7,18 @@ process.env.RATE_LIMIT_ABUSE_THRESHOLD = '3';
 process.env.RATE_LIMIT_ABUSE_WINDOW_SECONDS = '2';
 process.env.RATE_LIMIT_LOCKOUT_SECONDS = '3';
 
+// Wraps the real randomUUID by default — only the idempotency-retry test below overrides
+// it (once, via mockReturnValueOnce) to simulate ioredis resending an already-built command.
+jest.mock('crypto', () => ({
+  ...jest.requireActual('crypto'),
+  randomUUID: jest.fn(jest.requireActual('crypto').randomUUID),
+}));
+
 import { Test, TestingModule } from '@nestjs/testing';
 import { Reflector } from '@nestjs/core';
+import { JwtService } from '@nestjs/jwt';
 import { Redis } from 'ioredis';
+import * as crypto from 'crypto';
 import { RateLimitGuard } from './rate-limit.guard';
 import { REDIS_CLIENT } from '../redis/redis.module';
 import { HttpException } from '@nestjs/common';
@@ -62,6 +71,7 @@ function mockContext(overrides?: {
         connection: { remoteAddress: '::1' },
         user: overrides?.user,
       }),
+      getResponse: () => ({ setHeader: () => undefined }),
     }),
   };
 
@@ -86,6 +96,7 @@ async function makeGuard(redis: Redis, overrides?: { points?: number; duration?:
     providers: [
       RateLimitGuard,
       { provide: REDIS_CLIENT, useValue: redis },
+      { provide: JwtService, useValue: new JwtService() },
       { provide: Reflector, useValue: createReflector(overrides ?? { points: 5, duration: 10 }) },
     ],
   }).compile();
@@ -325,5 +336,37 @@ describeIfRedis('RateLimitGuard (Redis integration)', () => {
 
     expect(allowed).toBe(10);
     expect(rejected).toBe(attempts - 10);
+  });
+
+  it('replays the cached decision for a resent attempt instead of double-consuming a token (#1039)', async () => {
+    // Stands in for ioredis's own maxRetriesPerRequest resending this exact, already-built
+    // command (same attemptId) after the connection drops post-execution but pre-reply —
+    // the guard has no way to tell that apart from a brand-new canActivate() call, so this
+    // is simulated by pinning randomUUID() to return the same value across two calls.
+    const fixedAttemptId = 'fixed-attempt-id-for-retry-test';
+    const mockedRandomUUID = crypto.randomUUID as jest.Mock;
+    // Queued once each: the two canActivate() calls below get the same id, standing in for
+    // the original attempt and ioredis's resend of that exact (already-built) command.
+    // Calls after that fall through to the real randomUUID() the mock wraps.
+    mockedRandomUUID.mockReturnValueOnce(fixedAttemptId).mockReturnValueOnce(fixedAttemptId);
+
+    const idempotentGuard = await makeGuard(redis, { points: 5, duration: 60 });
+    const { context } = mockContext({ ip: '10.0.0.9' });
+    const bucketKey = 'ratelimit:{ip:10.0.0.9:get:_test}:bucket';
+
+    await expect(idempotentGuard.canActivate(context)).resolves.toBe(true);
+    const tokensAfterFirst = await redis.hget(bucketKey, 'tokens');
+
+    // Same attemptId as the "original" call above — must replay its cached result rather
+    // than consuming a second token from the bucket.
+    await expect(idempotentGuard.canActivate(context)).resolves.toBe(true);
+    const tokensAfterRetry = await redis.hget(bucketKey, 'tokens');
+
+    expect(tokensAfterRetry).toBe(tokensAfterFirst);
+
+    // A genuinely new attempt (fresh, real attemptId) must still consume a fresh token.
+    await expect(idempotentGuard.canActivate(context)).resolves.toBe(true);
+    const tokensAfterNewAttempt = await redis.hget(bucketKey, 'tokens');
+    expect(Number(tokensAfterNewAttempt)).toBeLessThan(Number(tokensAfterRetry));
   });
 });

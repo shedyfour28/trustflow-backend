@@ -129,19 +129,29 @@ describe('MigrationRegistryService', () => {
       expect(list).toHaveLength(2);
       expect(list).toEqual(
         expect.arrayContaining([
-          { name: 'mig-a', targetTable: 'users', description: 'Adds column to users' },
-          { name: 'mig-b', targetTable: 'orders', description: 'Adds index on orders' },
+          {
+            name: 'mig-a',
+            targetTable: 'users',
+            description: 'Adds column to users',
+            checksum: expect.any(String),
+          },
+          {
+            name: 'mig-b',
+            targetTable: 'orders',
+            description: 'Adds index on orders',
+            checksum: expect.any(String),
+          },
         ]),
       );
     });
 
-    it('summary contains only name, targetTable, and description — not the full migration object', async () => {
+    it('summary contains only name, targetTable, description, and checksum — not the full migration object', async () => {
       const m = buildMigration('compact-check', 'logs', 'Check output shape');
       const registry = await buildRegistry([m]);
 
       const [summary] = registry.list();
 
-      expect(Object.keys(summary)).toEqual(['name', 'targetTable', 'description']);
+      expect(Object.keys(summary)).toEqual(['name', 'targetTable', 'description', 'checksum']);
     });
 
     it('list() result does not share references with the internal registry entries', async () => {
@@ -153,6 +163,40 @@ describe('MigrationRegistryService', () => {
       (summary as any).name = 'tampered';
 
       expect(registry.get('ref-check')).toBe(m);
+    });
+  });
+
+  // ─── getChecksum() (#882) ─────────────────────────────────────────────────
+
+  describe('getChecksum()', () => {
+    it('returns the same checksum included in list()', async () => {
+      const m = buildMigration('checksum-check', 'wallets', 'Checksum matches list()');
+      const registry = await buildRegistry([m]);
+
+      const [summary] = registry.list();
+
+      expect(registry.getChecksum('checksum-check')).toBe(summary.checksum);
+    });
+
+    it('is stable across repeated calls for the same registration', async () => {
+      const m = buildMigration('stable-checksum');
+      const registry = await buildRegistry([m]);
+
+      expect(registry.getChecksum('stable-checksum')).toBe(registry.getChecksum('stable-checksum'));
+    });
+
+    it('throws NotFoundException for an unregistered migration name', async () => {
+      const registry = await buildRegistry([]);
+
+      expect(() => registry.getChecksum('does-not-exist')).toThrow(NotFoundException);
+    });
+
+    it('differs between two migrations with different static metadata', async () => {
+      const a = buildMigration('mig-x', 'table_x', 'Description X');
+      const b = buildMigration('mig-y', 'table_y', 'Description Y');
+      const registry = await buildRegistry([a, b]);
+
+      expect(registry.getChecksum('mig-x')).not.toBe(registry.getChecksum('mig-y'));
     });
   });
 });

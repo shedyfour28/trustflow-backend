@@ -254,6 +254,58 @@ describe('IdempotencyKeyInterceptor', () => {
       expect(flakyRedis.set).toHaveBeenCalled();
       await flakyApp.close();
     });
+
+    it('returns 400 when Idempotency-Key exceeds max length (#1049)', async () => {
+      const oversizedKey = 'x'.repeat(129); // 129 chars, exceeds 128 limit
+
+      const res = await request(app.getHttpServer())
+        .post('/v1/idempotency-test/idempotent')
+        .set('Idempotency-Key', oversizedKey)
+        .send({ foo: 'bar' })
+        .expect(400);
+
+      expect(res.body).toMatchObject({
+        statusCode: 400,
+        message: expect.stringContaining('Idempotency-Key header exceeds maximum length'),
+      });
+    });
+
+    it('accepts Idempotency-Key at the max length boundary (#1049)', async () => {
+      const maxLengthKey = 'x'.repeat(128); // exactly 128 chars
+
+      const res = await request(app.getHttpServer())
+        .post('/v1/idempotency-test/idempotent')
+        .set('Idempotency-Key', maxLengthKey)
+        .send({ foo: 'bar' })
+        .expect(201);
+
+      expect(res.body).toHaveProperty('id', 'record-1');
+    });
+
+    it('treats reordered query parameters as the same request for idempotency cache (#1050)', async () => {
+      const idempotencyKey = 'test-query-reorder';
+      const body = { data: 'test' };
+
+      // First request with query params in one order
+      const res1 = await request(app.getHttpServer())
+        .post('/v1/idempotency-test/idempotent?a=1&b=2')
+        .set('Idempotency-Key', idempotencyKey)
+        .send(body)
+        .expect(201);
+
+      expect(res1.body).toHaveProperty('id', 'record-1');
+
+      // Second request with same query params in different order should hit cache
+      const res2 = await request(app.getHttpServer())
+        .post('/v1/idempotency-test/idempotent?b=2&a=1')
+        .set('Idempotency-Key', idempotencyKey)
+        .send(body)
+        .expect(201);
+
+      expect(res2.body).toEqual(res1.body);
+      // Should have only made 2 SET calls (claim + finalize), not 3 (new claim + finalize)
+      expect(mockRedisFull.set).toHaveBeenCalledTimes(2);
+    });
   });
 });
 

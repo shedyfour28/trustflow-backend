@@ -64,6 +64,36 @@ export class MigrationRunnerService {
     return this.store.findAll();
   }
 
+  /**
+   * Warns loudly if this migration's current content checksum no longer matches the one
+   * recorded the last time it actually completed (#882) — e.g. its source file was edited
+   * after being applied, whether by accident, a bad rebase, or a deliberate but unreviewed
+   * follow-up change. This never blocks the run: `MigrationStartupService` re-runs every
+   * registered migration on every boot (relying on each migration's own idempotency, not on
+   * "only run once" semantics), so a hard block here would turn an edited-but-still-correct
+   * migration into a startup failure. The point is auditability — surfacing drift loudly in
+   * the very next run's logs — not enforcement.
+   */
+  private async warnOnChecksumDrift(name: string): Promise<void> {
+    const currentChecksum = this.registry.getChecksum(name);
+    const allRuns = await this.store.findAll();
+    const lastApplied = allRuns
+      .filter(
+        r => r.migrationName === name && r.status === MigrationStatus.COMPLETED && r.appliedChecksum,
+      )
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+
+    if (lastApplied && lastApplied.appliedChecksum !== currentChecksum) {
+      this.logger.error(
+        `Migration "${name}" content has changed since it was last applied ` +
+          `(run ${lastApplied.runId}, applied checksum ${lastApplied.appliedChecksum}, ` +
+          `current checksum ${currentChecksum}) — re-running it will execute different code ` +
+          `than was originally reviewed and applied. If this is an intentional follow-up ` +
+          `change, no action is needed; otherwise, investigate how the migration file changed.`,
+      );
+    }
+  }
+
   async run(name: string, options: RunMigrationOptions = {}, adminAddress?: string): Promise<MigrationRun> {
     const migration = this.registry.get(name);
 
@@ -136,6 +166,11 @@ export class MigrationRunnerService {
       await this.store.create(run);
     }
 
+    // Deliberately after the claim: this must never become the function's first `await`
+    // (see the comment above `claimAndCreate()`), and it's a pure diagnostic read with no
+    // side effect worth racing to get in before the claim.
+    await this.warnOnChecksumDrift(name);
+
     try {
       await this.runExpand(migration, run);
       await this.runBackfill(migration, run, batchSize, batchDelayMs);
@@ -143,6 +178,7 @@ export class MigrationRunnerService {
 
       run.status = MigrationStatus.COMPLETED;
       run.completedAt = new Date().toISOString();
+      run.appliedChecksum = this.registry.getChecksum(name);
       await this.store.save(run);
       await this.store.clearActive(name);
       if (this.audit) {
@@ -238,6 +274,7 @@ export class MigrationRunnerService {
       updatedAt: now,
       completedAt: now,
       auditNote,
+      appliedChecksum: this.registry.getChecksum(name),
     };
 
     const claim = await this.store.claimAndCreate(run);

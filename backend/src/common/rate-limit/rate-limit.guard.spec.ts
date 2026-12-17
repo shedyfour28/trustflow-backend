@@ -4,8 +4,9 @@ import { Reflector, APP_GUARD } from '@nestjs/core';
 import { HttpException, HttpStatus } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import request from 'supertest';
-import { RateLimitGuard } from './rate-limit.guard';
+import { RateLimitGuard, getTierConfig } from './rate-limit.guard';
 import { REDIS_CLIENT } from '../redis/redis.module';
+import { RateTier, RATE_LIMIT_TIERS } from './rate-tiers';
 import {
   SKIP_RATE_LIMIT,
   RATE_LIMIT_POINTS,
@@ -248,6 +249,50 @@ describe('RateLimitGuard', () => {
     });
   });
 
+  describe('tier config fallback for unmapped routes (#1040)', () => {
+    it('falls back to the ANONYMOUS tier default, never to unlimited, for a tier with no entry', () => {
+      // RateLimitGuard is registered globally via APP_GUARD and only ever assigns `tier`
+      // one of RATE_LIMIT_TIERS's own keys, so a "new route with no config entry" can't
+      // reach this function with an unmapped tier value through the real request path —
+      // but the lookup itself must still fail safe (a conservative default), not fail open
+      // (no limit at all), in case that invariant is ever broken by a future change.
+      const unmapped = 'SOME_FUTURE_TIER_NOBODY_REGISTERED' as unknown as RateTier;
+      expect(getTierConfig(unmapped)).toEqual(RATE_LIMIT_TIERS[RateTier.ANONYMOUS]);
+    });
+
+    it('every known tier already has a config entry, by construction (single source of truth)', () => {
+      for (const tier of Object.values(RateTier)) {
+        expect(getTierConfig(tier).points).toBe(RATE_LIMIT_TIERS[tier].points);
+        expect(getTierConfig(tier).duration).toBe(RATE_LIMIT_TIERS[tier].duration);
+      }
+    });
+
+    it('still enforces a real, non-unlimited bucket on a route that carries no @RateLimit() decorator at all', async () => {
+      // No RATE_LIMIT_POINTS/RATE_LIMIT_DURATION metadata is set on this route (the default
+      // reflector below returns undefined for both) — proving a freshly added, undecorated
+      // route is limited by the ANONYMOUS tier default rather than left unprotected.
+      mockRedis.queueResults([[null, [1, 0]]]);
+      const { context } = mockContext({ routePath: '/brand-new-route-nobody-configured' });
+      await expect(guard.canActivate(context)).resolves.toBe(true);
+
+      expect(mockRedis.rateLimitCheck).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.any(String),
+        expect.any(String),
+        expect.any(String),
+        60, // ANONYMOUS tier default — applied with zero route-specific configuration
+        60_000,
+        120_000,
+        expect.any(Number),
+        expect.any(Number),
+        expect.any(Number),
+        expect.any(Number),
+        expect.any(String),
+        expect.any(Number),
+      );
+    });
+  });
+
   describe('distributed token bucket', () => {
     it('should allow a request when the Redis bucket has tokens', async () => {
       mockRedis.queueResults([[null, [1, 0]]]);
@@ -259,6 +304,7 @@ describe('RateLimitGuard', () => {
         'ratelimit:{ip:127.0.0.1:get:_auth_challenge}:bucket',
         'ratelimit:{ip:127.0.0.1:get:_auth_challenge}:lockout',
         'ratelimit:{ip:127.0.0.1:get:_auth_challenge}:abuse',
+        expect.stringContaining('ratelimit:{ip:127.0.0.1:get:_auth_challenge}:attempt:'),
         60, // ANONYMOUS tier (no verified wallet) — see RATE_TIER_CONFIGS
         60_000,
         120_000,
@@ -267,6 +313,7 @@ describe('RateLimitGuard', () => {
         5,
         900,
         expect.any(String),
+        expect.any(Number),
       );
     });
 
@@ -299,6 +346,7 @@ describe('RateLimitGuard', () => {
         expect.any(String),
         expect.any(String),
         expect.any(String),
+        expect.any(String),
         10,
         5_000,
         10_000,
@@ -307,6 +355,7 @@ describe('RateLimitGuard', () => {
         expect.any(Number),
         expect.any(Number),
         expect.any(String),
+        expect.any(Number),
       );
     });
 
@@ -325,6 +374,7 @@ describe('RateLimitGuard', () => {
         'ratelimit:{wallet:testnet:gabc123:get:_auth_challenge}:bucket',
         'ratelimit:{wallet:testnet:gabc123:get:_auth_challenge}:lockout',
         'ratelimit:{wallet:testnet:gabc123:get:_auth_challenge}:abuse',
+        expect.any(String),
         300, // AUTHENTICATED tier (verified wallet present) — see RATE_TIER_CONFIGS
         60_000,
         120_000,
@@ -333,6 +383,7 @@ describe('RateLimitGuard', () => {
         expect.any(Number),
         expect.any(Number),
         expect.any(String),
+        expect.any(Number),
       );
       // Both identities are checked in a single pipeline — one round trip, not two.
       expect(mockRedis.pipeline).toHaveBeenCalledTimes(1);
@@ -355,6 +406,7 @@ describe('RateLimitGuard', () => {
         'ratelimit:{wallet:testnet:gabc123:get:_auth_challenge}:bucket',
         expect.any(String),
         expect.any(String),
+        expect.any(String),
         300, // AUTHENTICATED tier (verified wallet present) — see RATE_TIER_CONFIGS
         60_000,
         120_000,
@@ -363,6 +415,7 @@ describe('RateLimitGuard', () => {
         expect.any(Number),
         expect.any(Number),
         expect.any(String),
+        expect.any(Number),
       );
     });
 
@@ -413,6 +466,7 @@ describe('RateLimitGuard', () => {
           'ratelimit:{ip:127.0.0.1:get:_auth_challenge}:bucket',
           expect.any(String),
           expect.any(String),
+          expect.any(String),
           60, // ANONYMOUS tier (no verified wallet) — see RATE_TIER_CONFIGS
           60_000,
           120_000,
@@ -421,6 +475,7 @@ describe('RateLimitGuard', () => {
           expect.any(Number),
           expect.any(Number),
           expect.any(String),
+          expect.any(Number),
         );
       }
     });
@@ -466,7 +521,7 @@ describe('RateLimitGuard', () => {
     });
 
     it('keys wallet rate limits by network so testnet and mainnet do not share a quota (#937)', () => {
-      const keysTestnet = (guard as any).buildKeys('wallet', 'gwallet1', 'get:_auth_challenge');
+      const keysTestnet = (guard as any).buildKeys('wallet', 'gwallet1', 'get:_auth_challenge', 'attempt-1');
       expect(keysTestnet.bucket).toContain('ratelimit:{wallet:testnet:gwallet1:get:_auth_challenge}:bucket');
     });
 
@@ -557,8 +612,8 @@ describe('RateLimitGuard', () => {
       mockRedis.queueResults([[null, [1, 0]]]);
 
       await expect(thunkGuard.canActivate(mockContext().context)).resolves.toBe(true);
-      expect(mockRedis.rateLimitCheck.mock.calls[0][3]).toBe(3);
-      expect(mockRedis.rateLimitCheck.mock.calls[0][4]).toBe(60_000);
+      expect(mockRedis.rateLimitCheck.mock.calls[0][4]).toBe(3);
+      expect(mockRedis.rateLimitCheck.mock.calls[0][5]).toBe(60_000);
     });
 
   });
@@ -818,6 +873,7 @@ describe('RateLimitGuard Supertest integration', () => {
       expect.stringContaining('ratelimit:{wallet:testnet:gabc123'),
       expect.any(String),
       expect.any(String),
+      expect.any(String),
       300, // AUTHENTICATED tier (verified wallet present) — see RATE_TIER_CONFIGS
       60_000,
       120_000,
@@ -826,6 +882,7 @@ describe('RateLimitGuard Supertest integration', () => {
       expect.any(Number),
       expect.any(Number),
       expect.any(String),
+      expect.any(Number),
     );
   });
 
@@ -850,6 +907,7 @@ describe('RateLimitGuard Supertest integration', () => {
       expect.stringContaining('ratelimit:{ip:'),
       expect.any(String),
       expect.any(String),
+      expect.any(String),
       60, // ANONYMOUS tier (no verified wallet) — see RATE_TIER_CONFIGS
       60_000,
       120_000,
@@ -858,12 +916,14 @@ describe('RateLimitGuard Supertest integration', () => {
       expect.any(Number),
       expect.any(Number),
       expect.any(String),
+      expect.any(Number),
     );
     expect(mockRedis.rateLimitCheck).toHaveBeenNthCalledWith(
       2,
       expect.stringContaining('ratelimit:{ip:'),
       expect.any(String),
       expect.any(String),
+      expect.any(String),
       60, // ANONYMOUS tier (no verified wallet) — see RATE_TIER_CONFIGS
       60_000,
       120_000,
@@ -872,6 +932,7 @@ describe('RateLimitGuard Supertest integration', () => {
       expect.any(Number),
       expect.any(Number),
       expect.any(String),
+      expect.any(Number),
     );
   });
 });
@@ -897,7 +958,7 @@ describe('Auth challenge rate limit (#369)', () => {
     const used = new Map<string, number>();
     const queued: string[] = [];
     const pipelineObj = {
-      rateLimitCheck: (bucket: string, _l: string, _a: string, points: number) => {
+      rateLimitCheck: (bucket: string, _l: string, _a: string, _i: string, points: number) => {
         const count = (used.get(bucket) ?? 0) + 1;
         used.set(bucket, count);
         queued.push(count <= points ? 'allow' : 'deny');

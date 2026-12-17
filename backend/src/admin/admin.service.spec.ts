@@ -9,6 +9,8 @@ import { MigrationRunnerService } from '../migration/migration-runner.service';
 import { MigrationStatus } from '../migration/migration.types';
 import { EscrowReconciliationService } from '../escrow-reconciliation/escrow-reconciliation.service';
 import { GigStatus } from '../gig/gig.entity';
+import { EscrowAnalyticsService } from './escrow-analytics.service';
+import { UserProfileService } from '../user-profile/user-profile.service';
 
 describe('AdminService', () => {
   let service: AdminService;
@@ -19,6 +21,8 @@ describe('AdminService', () => {
   const mockReputationService = { getTrackedAddressCount: jest.fn(), getLeaderboard: jest.fn() };
   const mockMigrationRunnerService = { findAll: jest.fn() };
   const mockReconciliationService = { findAll: jest.fn() };
+  const mockEscrowAnalyticsService = { getPaginatedEscrowAnalytics: jest.fn() };
+  const mockUserProfileService = { findByWalletAddress: jest.fn(), search: jest.fn() };
 
   beforeEach(async () => {
     jest.clearAllMocks();
@@ -32,6 +36,8 @@ describe('AdminService', () => {
         { provide: ReputationService, useValue: mockReputationService },
         { provide: MigrationRunnerService, useValue: mockMigrationRunnerService },
         { provide: EscrowReconciliationService, useValue: mockReconciliationService },
+        { provide: EscrowAnalyticsService, useValue: mockEscrowAnalyticsService },
+        { provide: UserProfileService, useValue: mockUserProfileService },
       ],
     }).compile();
 
@@ -43,29 +49,39 @@ describe('AdminService', () => {
   });
 
   describe('getEscrowAnalytics', () => {
-    it('tallies escrows by status and sums their value', async () => {
-      mockEscrowService.findAll.mockResolvedValue([
-        { status: 'active', amountXLM: '100' },
-        { status: 'active', amountXLM: '50' },
-        { status: 'released', amountXLM: '25' },
-        { status: 'disputed', amountXLM: 'not-a-number' },
-      ]);
+    it('passes through the totals computed by EscrowAnalyticsService', async () => {
+      mockEscrowAnalyticsService.getPaginatedEscrowAnalytics.mockResolvedValue({
+        data: {
+          total: 4,
+          byStatus: { active: 2, released: 1, disputed: 1 },
+          totalValueXLM: '175',
+        },
+        pagination: { total: 4, limit: 50, cursor: null, hasMore: false },
+      });
 
       const result = await service.getEscrowAnalytics();
 
       expect(result).toEqual({
         total: 4,
         byStatus: { active: 2, released: 1, disputed: 1 },
-        totalValueXLM: 175,
+        totalValueXLM: '175',
       });
+      expect(mockEscrowAnalyticsService.getPaginatedEscrowAnalytics).toHaveBeenCalledWith(
+        50,
+        undefined,
+      );
     });
 
     it('handles no escrows', async () => {
-      mockEscrowService.findAll.mockResolvedValue([]);
+      mockEscrowAnalyticsService.getPaginatedEscrowAnalytics.mockResolvedValue({
+        data: { total: 0, byStatus: {}, totalValueXLM: '0' },
+        pagination: { total: 0, limit: 50, cursor: null, hasMore: false },
+      });
+
       expect(await service.getEscrowAnalytics()).toEqual({
         total: 0,
         byStatus: {},
-        totalValueXLM: 0,
+        totalValueXLM: '0',
       });
     });
   });
@@ -153,7 +169,10 @@ describe('AdminService', () => {
 
   describe('getOverview', () => {
     it('assembles every section plus a generatedAt timestamp', async () => {
-      mockEscrowService.findAll.mockResolvedValue([]);
+      mockEscrowAnalyticsService.getPaginatedEscrowAnalytics.mockResolvedValue({
+        data: { total: 0, byStatus: {}, totalValueXLM: '0' },
+        pagination: { total: 0, limit: 50, cursor: null, hasMore: false },
+      });
       mockGigService.findAll.mockResolvedValue([]);
       mockDisputeSagaService.findAll.mockReturnValue([]);
       mockReputationService.getTrackedAddressCount.mockReturnValue(0);
@@ -167,7 +186,7 @@ describe('AdminService', () => {
       expect(new Date(result.generatedAt).toString()).not.toEqual('Invalid Date');
       expect(result).toEqual(
         expect.objectContaining({
-          escrows: { total: 0, byStatus: {}, totalValueXLM: 0 },
+          escrows: { total: 0, byStatus: {}, totalValueXLM: '0' },
           gigs: { total: 0, byStatus: {} },
           disputes: { total: 0, byStep: {}, byVerdict: {} },
           reputation: { trackedAddresses: 0, topAddresses: [] },
@@ -183,7 +202,10 @@ describe('AdminService', () => {
     });
 
     it('serves repeat calls from a short-lived cache instead of re-running the aggregates (#945)', async () => {
-      mockEscrowService.findAll.mockResolvedValue([]);
+      mockEscrowAnalyticsService.getPaginatedEscrowAnalytics.mockResolvedValue({
+        data: { total: 0, byStatus: {}, totalValueXLM: '0' },
+        pagination: { total: 0, limit: 50, cursor: null, hasMore: false },
+      });
       mockGigService.findAll.mockResolvedValue([]);
       mockDisputeSagaService.findAll.mockReturnValue([]);
       mockReputationService.getTrackedAddressCount.mockReturnValue(0);
@@ -201,6 +223,62 @@ describe('AdminService', () => {
       await service.getOverview();
       expect(mockGigService.findAll).toHaveBeenCalledTimes(2);
       nowSpy.mockRestore();
+    });
+  });
+
+  // ─── searchWallets() (#1033) ────────────────────────────────────────────────
+
+  describe('searchWallets', () => {
+    const VALID_ADDRESS = `G${'A'.repeat(55)}`;
+
+    it('routes a StrKey-shaped query to an exact wallet lookup', async () => {
+      mockUserProfileService.findByWalletAddress.mockResolvedValue({
+        id: 'u1',
+        walletAddress: VALID_ADDRESS,
+        name: 'Alice',
+        email: 'alice@example.com',
+        rating: 0,
+        ratingCount: 0,
+        completedJobs: 0,
+        status: 'active',
+        userType: 'freelancer',
+        isVerified: false,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      });
+
+      const result = await service.searchWallets(VALID_ADDRESS);
+
+      expect(mockUserProfileService.findByWalletAddress).toHaveBeenCalledWith(VALID_ADDRESS);
+      expect(mockUserProfileService.search).not.toHaveBeenCalled();
+      expect(result.total).toBe(1);
+      expect(result.data[0]).toEqual(expect.objectContaining({ walletAddress: VALID_ADDRESS }));
+    });
+
+    it('returns an empty page when the exact wallet address is not found', async () => {
+      mockUserProfileService.findByWalletAddress.mockRejectedValue(new Error('not found'));
+
+      expect(await service.searchWallets(VALID_ADDRESS)).toEqual({ data: [], total: 0 });
+    });
+
+    it('falls back to the substring search for a non-address query, never interpolating it', async () => {
+      mockUserProfileService.search.mockResolvedValue({ data: [], total: 0 });
+
+      await service.searchWallets("blockchain'; DROP TABLE profiles; --");
+
+      expect(mockUserProfileService.findByWalletAddress).not.toHaveBeenCalled();
+      expect(mockUserProfileService.search).toHaveBeenCalledWith(
+        "blockchain'; DROP TABLE profiles; --",
+        undefined,
+      );
+    });
+
+    it('trims the query before deciding which path to take', async () => {
+      mockUserProfileService.search.mockResolvedValue({ data: [], total: 0 });
+
+      await service.searchWallets('  blockchain  ');
+
+      expect(mockUserProfileService.search).toHaveBeenCalledWith('blockchain', undefined);
     });
   });
 });

@@ -16,7 +16,7 @@ import { SentryModule } from '../sentry/sentry.module';
 import { LoggingModule } from '../common/logging/logging.module';
 import { MonitoringModule } from '../monitoring/monitoring.module';
 import { configureApp } from '../app.setup';
-import { validateEnv } from '../config/env.config';
+import { validateEnv, JWT_AUDIENCE } from '../config/env.config';
 
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'ipfs-pinning-e2e-secret';
 // configureApp() reads config.* — requires validateEnv() to have run first.
@@ -101,7 +101,7 @@ describe('IPFS Pinning (API integration)', () => {
 
     const jwtService = moduleFixture.get(JwtService);
     const address = Keypair.random().publicKey();
-    authHeader = `Bearer ${jwtService.sign({ address, sub: address })}`;
+    authHeader = `Bearer ${jwtService.sign({ address, sub: address }, { audience: JWT_AUDIENCE })}`;
   });
 
   afterAll(async () => {

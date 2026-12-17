@@ -5,6 +5,7 @@ import { PinProviderName } from './ipfs-provider.interface';
 import { buildSingleFileMultipart } from './multipart.util';
 import { config } from '../../config/env.config';
 import { RateLimitError } from './rate-limit-error';
+import { buildProviderErrorMessage } from './provider-error.util';
 
 const PINATA_API_HOST = 'api.pinata.cloud';
 
@@ -101,11 +102,11 @@ export class PinataProvider extends BaseHttpPinProvider {
               reject(new RateLimitError('Pinata', retryAfter));
               return;
             }
+            const raw = Buffer.concat(chunks).toString('utf8');
             if (res.statusCode >= 400) {
-              reject(new Error(`Pinata request failed with status ${res.statusCode}`));
+              reject(new Error(buildProviderErrorMessage('Pinata', res.statusCode, raw)));
               return;
             }
-            const raw = Buffer.concat(chunks).toString('utf8');
             resolve((raw ? JSON.parse(raw) : undefined) as T);
           });
         },

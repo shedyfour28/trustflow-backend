@@ -23,6 +23,29 @@ function buildHost() {
     response,
   };
 }
+  @Get('counterparty/:address')
+  @ApiOperation({ summary: 'Get escrows by counterparty' })
+  findByCounterparty(
+    @Param('address') address: string,
+    @Query('offset') offset?: number,
+    @Query('limit') limit?: number,
+    @Query('status') status?: string,
+    @Query('includeCancelled') includeCancelled?: string,
+  ) {
+    const safeOffset = Math.max(0, Number(offset) || 0);
+    const safeLimit = Math.min(Math.max(1, Number(limit) || 20), 100);
+
+    if (status !== undefined && !(ESCROW_STATUSES as readonly string[]).includes(status)) {
+      throw new BadRequestException(
+        `Invalid escrow status: ${status}. Expected one of: ${ESCROW_STATUSES.join(', ')}`,
+      );
+    }
+
+    return this.escrowService.findByCounterparty(address, safeOffset, safeLimit, {
+      status: status as EscrowStatus | undefined,
+      includeCancelled: includeCancelled === 'true' || includeCancelled === '1',
+    });
+  }
 
 /** #368 — both validation paths must produce the same field-level 400. */
 describe('validation error contract (#368)', () => {

@@ -28,6 +28,7 @@ import {
 } from '@nestjs/swagger';
 import { EscrowService } from './escrow.service';
 import { EscrowSweepService } from './escrow.sweep.service';
+import { DEFAULT_PAGE_LIMIT } from '../common/pagination';
 import { DisputeService, Juror } from './dispute.service';
 import { DeliverableService } from './deliverable.service';
 import { WebhookService } from '../webhook/webhook.service';
@@ -88,7 +89,7 @@ export class EscrowController {
     private readonly webhookService: WebhookService,
     private readonly discordService: DiscordService,
     private readonly escrowReleaseTransactionBuilderService: EscrowReleaseTransactionBuilderService,
-  ) {}
+  ) { }
 
   // ---- Escrow lifecycle (upstream) ----
 
@@ -283,7 +284,7 @@ export class EscrowController {
     @Query('includeCancelled') includeCancelled?: string,
   ) {
     const safeOffset = Math.max(0, Number(offset) || 0);
-    const safeLimit = Math.min(Math.max(1, Number(limit) || 20), 100);
+    const safeLimit = Math.min(Math.max(1, Number(limit) || DEFAULT_PAGE_LIMIT), 100);
 
     if (status !== undefined && !(ESCROW_STATUSES as readonly string[]).includes(status)) {
       throw new BadRequestException(
@@ -734,7 +735,7 @@ export class EscrowController {
 @ApiTags('Escrow')
 @Controller('jurors')
 export class JurorController {
-  constructor(private readonly disputeService: DisputeService) {}
+  constructor(private readonly disputeService: DisputeService) { }
 
   @Post()
   @ApiOperation({

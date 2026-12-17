@@ -39,6 +39,25 @@ export class CircuitBreakerService {
       name,
     });
 
+      /** Escrows where the wallet is depositor, primary beneficiary or a split recipient. */
+  async findByCounterparty(
+    address: string,
+    offset = 0,
+    limit = 20,
+    filter: EscrowListFilter = {},
+  ): Promise<{ data: Escrow[]; total: number }> {
+    const matches = (await this.findAll()).filter(e => {
+      const isParty =
+        e.depositor === address ||
+        e.beneficiary === address ||
+        (e.splitRecipients?.some(r => r.address === address) ?? false);
+      if (!isParty) return false;
+      if (filter.status !== undefined) return e.status === filter.status;
+      return filter.includeCancelled || e.status !== 'cancelled';
+    });
+    return { data: matches.slice(offset, offset + limit), total: matches.length };
+  }
+
     if (options.fallback) {
       breaker.fallback(options.fallback);
     }

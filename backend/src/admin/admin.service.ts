@@ -7,6 +7,9 @@ import { DisputeVerdict } from '../dispute/dispute.types';
 import { ReputationService } from '../reputation/reputation.service';
 import { MigrationRunnerService } from '../migration/migration-runner.service';
 import { EscrowReconciliationService } from '../escrow-reconciliation/escrow-reconciliation.service';
+import { UserProfileService } from '../user-profile/user-profile.service';
+import { toOwnerProfile } from '../user-profile/user-profile.mapper';
+import { OwnerProfileResponseDto } from '../user-profile/user-profile.dto';
 import { sumAmounts } from '../common/amount';
 import {
   ADMIN_OVERVIEW_REPUTATION_TOP_N,
@@ -18,6 +21,9 @@ import {
   ReconciliationAnalytics,
   ReputationAnalytics,
 } from './admin.types';
+
+/** Same pattern `user-profile.dto.ts` validates `walletAddress` against. */
+const STELLAR_ADDRESS_REGEX = /^G[A-Z2-7]{55}$/;
 
 /**
  * Read-only aggregation over the existing domain services — no new persistence of its own.
@@ -34,6 +40,7 @@ export class AdminService {
     private readonly migrationRunnerService: MigrationRunnerService,
     private readonly reconciliationService: EscrowReconciliationService,
     private readonly escrowAnalyticsService: EscrowAnalyticsService,
+    private readonly userProfileService: UserProfileService,
   ) {}
 
   /** Short-lived cache-aside for the dashboard overview, which runs full-table aggregates (#945). */
@@ -133,6 +140,32 @@ export class AdminService {
       totalDriftsRepaired: runs.reduce((sum, run) => sum + run.repairedCount, 0),
       lastRunAt,
     };
+  }
+
+  /**
+   * Admin-only wallet search (#1033). An exact, StrKey-shaped `query` is routed to a direct
+   * wallet lookup; anything else goes through `UserProfileService.search()`'s existing
+   * substring scan. Both paths are plain, parameterized method calls — `query` is never
+   * concatenated or interpolated into a query string of any kind, so there's no query-syntax
+   * for a crafted input to escape into.
+   */
+  async searchWallets(
+    query: string,
+    options?: { offset?: number; limit?: number },
+  ): Promise<{ data: OwnerProfileResponseDto[]; total: number }> {
+    const trimmed = query.trim();
+
+    if (STELLAR_ADDRESS_REGEX.test(trimmed)) {
+      try {
+        const profile = await this.userProfileService.findByWalletAddress(trimmed);
+        return { data: [toOwnerProfile(profile)], total: 1 };
+      } catch {
+        return { data: [], total: 0 };
+      }
+    }
+
+    const page = await this.userProfileService.search(trimmed, options);
+    return { data: page.data.map(toOwnerProfile), total: page.total };
   }
 
   private tally(values: string[]): Record<string, number> {

@@ -1,7 +1,21 @@
-import { Controller, Get, HttpCode, HttpStatus, ServiceUnavailableException } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiResponse, ApiExcludeEndpoint } from '@nestjs/swagger';
+import {
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  ServiceUnavailableException,
+  UseGuards,
+} from '@nestjs/common';
+import {
+  ApiTags,
+  ApiOperation,
+  ApiResponse,
+  ApiBearerAuth,
+  ApiExcludeEndpoint,
+} from '@nestjs/swagger';
 import { HealthService } from './health.service';
 import { MetricsService } from './metrics.service';
+import { MetricsGuard } from './metrics.guard';
 import { SkipRateLimit } from '../common/rate-limit/rate-limit.decorator';
 
 @ApiTags('Monitoring')
@@ -17,7 +31,8 @@ export class HealthController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Liveness probe',
-    description: 'Returns 200 if the process is up. Does not check external dependencies. Used for Kubernetes liveness probes.',
+    description:
+      'Returns 200 if the process is up. Does not check external dependencies. Used for Kubernetes liveness probes.',
   })
   @ApiResponse({ status: 200, description: 'Process is alive' })
   async getLiveness(): Promise<import('./health.service').LivenessProbe> {
@@ -50,7 +65,7 @@ export class HealthController {
   @ApiResponse({ status: 503, description: 'Service is unhealthy' })
   async getHealth(): Promise<import('./health.service').HealthStatus> {
     const result = await this.health.check();
-    if (result.status === 'down') {
+    if (result.status === 'down' || result.status === 'degraded') {
       throw new ServiceUnavailableException(result);
     }
     return result;
@@ -58,9 +73,12 @@ export class HealthController {
 
   @Get('metrics')
   @SkipRateLimit()
+  @UseGuards(MetricsGuard)
+  @ApiBearerAuth()
   @ApiOperation({
     summary: 'Prometheus metrics',
-    description: 'Returns metrics in Prometheus format for monitoring and alerting.',
+    description:
+      'Returns metrics in Prometheus format for monitoring and alerting. Requires a METRICS_AUTH_TOKEN bearer token in production.',
   })
   @ApiResponse({
     status: 200,

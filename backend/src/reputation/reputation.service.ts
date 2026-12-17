@@ -7,6 +7,7 @@ import {
   REPUTATION_LEADERBOARD_DEFAULT_LIMIT,
   REPUTATION_MAX_AMOUNT_WEIGHT,
   REPUTATION_RECENT_EVENTS_LIMIT,
+  REPUTATION_SCORE_FLOOR,
   REPUTATION_WEIGHTS,
   ReputationBreakdownEntry,
   ReputationEventType,
@@ -142,8 +143,11 @@ export class ReputationService {
 
     const events: ReputationBreakdownEntry[] = record.recentEvents.map(event => {
       const elapsedMs = now.getTime() - new Date(event.occurredAt).getTime();
-      const decayFactor =
-        elapsedMs > 0 ? Math.pow(0.5, elapsedMs / REPUTATION_DECAY_HALF_LIFE_MS) : 1;
+      const rawDecayFactor =
+        Number.isFinite(elapsedMs) && elapsedMs > 0
+          ? Math.pow(0.5, elapsedMs / REPUTATION_DECAY_HALF_LIFE_MS)
+          : 1;
+      const decayFactor = Number.isFinite(rawDecayFactor) ? rawDecayFactor : 1;
       return {
         ...event,
         decayedContribution: Math.round(event.contribution * decayFactor * 100) / 100,
@@ -164,6 +168,14 @@ export class ReputationService {
     return (await this.store.findAll()).length;
   }
 
+  /**
+   * #886 investigated: there is no nightly per-wallet recalculation sweep anywhere in this
+   * codebase, serial or otherwise. There never has been one (checked history) and the class
+   * doc comment above explains why one isn't needed — scores update O(1) per event, and decay
+   * is computed losslessly straight from `lastUpdatedAt` to "now" on read, with no replay of
+   * event history. `findAll()` below is the only place every wallet's record is read at once
+   * (for the leaderboard/count), and it's a single batched `MGET`, not a per-wallet loop.
+   */
   async getLeaderboard(
     limit: number = REPUTATION_LEADERBOARD_DEFAULT_LIMIT,
   ): Promise<ReputationScoreView[]> {
@@ -217,7 +229,7 @@ export class ReputationService {
       const amountWeight = this.amountWeight(amountXLM);
       const contribution = baseWeight * amountWeight * dampeningFactor;
 
-      record.score += contribution;
+      record.score = Math.max(record.score + contribution, REPUTATION_SCORE_FLOOR);
       record.eventCount += 1;
       record.counterpartyCounts[counterparty] = priorInteractions + 1;
       record.recentEvents = [
@@ -253,12 +265,23 @@ export class ReputationService {
     };
   }
 
-  /** Returns a copy of `record` with its score exponentially decayed to `now`. Never persists. */
+  /**
+   * Returns a copy of `record` with its score exponentially decayed to `now`. Never persists.
+   *
+   * `decayFactor` is computed with `Math.pow(0.5, elapsedMs / HALF_LIFE)`, which asymptotically
+   * approaches (but never overflows to) 0 as `elapsedMs` grows, unlike an unclamped `Math.exp()`
+   * of a growing exponent (#883). The remaining failure mode is a corrupted/malformed
+   * `lastUpdatedAt` producing a `NaN` `elapsedMs` (`new Date(garbage).getTime()` is `NaN`), which
+   * would otherwise poison `record.score` with `NaN` for good — guarded against explicitly rather
+   * than relied on to "just work" from the formula's own shape.
+   */
   private decay(record: ReputationScoreRecord, now: Date): ReputationScoreRecord {
     const elapsedMs = now.getTime() - new Date(record.lastUpdatedAt).getTime();
-    if (elapsedMs <= 0) return record;
+    if (!Number.isFinite(elapsedMs) || elapsedMs <= 0) return record;
 
     const decayFactor = Math.pow(0.5, elapsedMs / REPUTATION_DECAY_HALF_LIFE_MS);
+    if (!Number.isFinite(decayFactor)) return record;
+
     return {
       ...record,
       score: record.score * decayFactor,

@@ -211,7 +211,7 @@ describe('UserProfileService', () => {
       expect(all.data.some(p => p.id === created.id)).toBe(false);
 
       const searched = await service.search('Soft Deleted');
-      expect(searched.some(p => p.id === created.id)).toBe(false);
+      expect(searched.data.some(p => p.id === created.id)).toBe(false);
     });
 
     it('should throw NotFoundException for non-existent profile', async () => {
@@ -255,6 +255,28 @@ describe('UserProfileService', () => {
 
       expect(rated.rating).toBe(4); // (5 + 3) / 2 = 4
       expect(rated.ratingCount).toBe(2);
+    });
+
+    it('should reject a second rating from the same wallet (#897)', async () => {
+      const created = await service.create({
+        walletAddress: 'GXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX',
+        name: 'John Doe',
+        userType: UserType.FREELANCER,
+      });
+      const rater = {
+        walletAddress: 'GYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYY',
+        rating: 5,
+      };
+
+      await service.rateUser(created.id, rater);
+
+      await expect(service.rateUser(created.id, { ...rater, rating: 1 })).rejects.toThrow(
+        ConflictException,
+      );
+
+      const profile = await service.findById(created.id);
+      expect(profile.rating).toBe(5);
+      expect(profile.ratingCount).toBe(1);
     });
   });
 
@@ -387,6 +409,21 @@ describe('UserProfileService', () => {
     });
   });
 
+  describe('unverifyUser', () => {
+    it('should revoke a verified profile (#895)', async () => {
+      const created = await service.create({
+        walletAddress: 'GXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX',
+        name: 'John Doe',
+        userType: UserType.FREELANCER,
+      });
+      await service.verifyUser(created.id);
+
+      const unverified = await service.unverifyUser(created.id);
+
+      expect(unverified.isVerified).toBe(false);
+    });
+  });
+
   describe('search', () => {
     beforeEach(async () => {
       await service.create({
@@ -415,6 +452,32 @@ describe('UserProfileService', () => {
       const result = await service.search('solidity');
       expect(result.data).toHaveLength(1);
       expect(result.data[0].bio).toContain('Solidity');
+    });
+
+    // #896: search must be case-insensitive and match a partial/prefix substring of the
+    // name, not just an exact match.
+    it('should match a mixed-case name regardless of query case', async () => {
+      await service.create({
+        walletAddress: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+        name: 'Alice_Builder',
+        userType: UserType.FREELANCER,
+      });
+
+      const result = await service.search('alice');
+
+      expect(result.data.some(p => p.name === 'Alice_Builder')).toBe(true);
+    });
+
+    it('should match a partial substring of a mixed-case name', async () => {
+      await service.create({
+        walletAddress: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+        name: 'Alice_Builder',
+        userType: UserType.FREELANCER,
+      });
+
+      const result = await service.search('alice_build');
+
+      expect(result.data.some(p => p.name === 'Alice_Builder')).toBe(true);
     });
 
     it('should search by skills', async () => {

@@ -36,7 +36,7 @@ export class HealthService {
     @Optional() private readonly health?: HealthCheckService,
     @Optional() private readonly ingestionHealth?: IngestionHealthService,
     @Optional() private readonly protocolCompatibility?: StellarProtocolCompatibilityService,
-  ) {}
+  ) { }
 
   async liveness(): Promise<LivenessProbe> {
     return { status: 'up' };
@@ -107,12 +107,29 @@ export class HealthService {
    * the outbox — closes #219. An unconfigured REDIS_URL still reports healthy
    * (this environment doesn't require Redis), but once configured a failed
    * ping counts against overall health instead of being silently invisible.
+   * 
+   * #1045: Performs a SET/GET canary check instead of just PING to verify Redis
+   * is fully operational post-failover. A bare PING can return before replication
+   * catch-up or value loading is complete, but SET/GET will fail if Redis is
+   * still loading or inconsistent.
    */
   private async checkRedis(): Promise<boolean> {
     if (!this.redis) return true;
     try {
-      const pong = await this.redis.ping();
-      return pong === 'PONG';
+      // Use SET/GET round-trip instead of just PING to verify Redis is fully operational
+      const canaryKey = '__redis_readiness_check__';
+      const canaryValue = 'ok';
+
+      // Try to set the canary key
+      await this.redis.set(canaryKey, canaryValue, 'EX', 10);
+
+      // Try to get it back
+      const value = await this.redis.get(canaryKey);
+
+      // Clean up
+      await this.redis.del(canaryKey);
+
+      return value === canaryValue;
     } catch {
       return false;
     }

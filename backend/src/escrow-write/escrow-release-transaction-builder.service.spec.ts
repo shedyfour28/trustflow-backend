@@ -11,10 +11,12 @@ import {
 import {
   EscrowReleaseTransactionBuilderService,
   MAX_RELEASE_TX_VALIDITY_SECONDS,
+  UnsignedReleaseTransaction,
   clampReleaseTxValidity,
 } from './escrow-release-transaction-builder.service';
 import { validateEnv } from '../config/env.config';
 import { getStellarConfig } from '../stellar/stellar.config';
+import { RequestScopedCache } from '../common/request-scope/request-scoped-cache';
 
 // getStellarConfig() reads validated env config — normally done once in main.ts.
 validateEnv();
@@ -68,6 +70,7 @@ describe('EscrowReleaseTransactionBuilderService', () => {
       service = new EscrowReleaseTransactionBuilderService(
         rpcServer as unknown as SorobanRpc.Server,
         { ...getStellarConfig(), contractId: '' },
+        new RequestScopedCache(),
       );
     });
 
@@ -86,12 +89,15 @@ describe('EscrowReleaseTransactionBuilderService', () => {
   describe('configured (contractId set)', () => {
     let rpcServer: ReturnType<typeof makeRpcServer>;
     let service: EscrowReleaseTransactionBuilderService;
+    let requestCache: RequestScopedCache;
 
     beforeEach(() => {
       rpcServer = makeRpcServer();
+      requestCache = new RequestScopedCache();
       service = new EscrowReleaseTransactionBuilderService(
         rpcServer as unknown as SorobanRpc.Server,
         { ...getStellarConfig(), contractId: TEST_CONTRACT_ID },
+        requestCache,
       );
     });
 
@@ -186,6 +192,35 @@ describe('EscrowReleaseTransactionBuilderService', () => {
         'account not found',
       );
     });
+
+    // #902: within a single request, a caller that already read this account/simulation
+    // (e.g. a validation step upstream of buildRelease) must not pay for the identical
+    // Soroban RPC round-trip twice.
+    it('de-dupes getAccount and simulateTransaction calls for the same args inside one request', async () => {
+      const sourceKeypair = Keypair.random();
+      rpcServer.getAccount.mockResolvedValue(new Account(sourceKeypair.publicKey(), '100'));
+      rpcServer.simulateTransaction.mockResolvedValue(makeSimulation('1000'));
+
+      await requestCache.run(async () => {
+        await service.buildRelease('esc-1', sourceKeypair.publicKey());
+        await service.buildRelease('esc-1', sourceKeypair.publicKey());
+      });
+
+      expect(rpcServer.getAccount).toHaveBeenCalledTimes(1);
+      expect(rpcServer.simulateTransaction).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not share the cache across separate requests (separate run() contexts)', async () => {
+      const sourceKeypair = Keypair.random();
+      rpcServer.getAccount.mockResolvedValue(new Account(sourceKeypair.publicKey(), '100'));
+      rpcServer.simulateTransaction.mockResolvedValue(makeSimulation('1000'));
+
+      await requestCache.run(() => service.buildRelease('esc-1', sourceKeypair.publicKey()));
+      await requestCache.run(() => service.buildRelease('esc-1', sourceKeypair.publicKey()));
+
+      expect(rpcServer.getAccount).toHaveBeenCalledTimes(2);
+      expect(rpcServer.simulateTransaction).toHaveBeenCalledTimes(2);
+    });
   });
 
   describe('bumpFee', () => {
@@ -197,10 +232,11 @@ describe('EscrowReleaseTransactionBuilderService', () => {
       service = new EscrowReleaseTransactionBuilderService(
         rpcServer as unknown as SorobanRpc.Server,
         { ...getStellarConfig(), contractId: TEST_CONTRACT_ID },
+        new RequestScopedCache(),
       );
     });
 
-    async function buildInnerXdr(): Promise<{ xdr: string; fee: string }> {
+    async function buildInnerXdr(): Promise<UnsignedReleaseTransaction> {
       const sourceKeypair = Keypair.random();
       rpcServer.getAccount.mockResolvedValue(new Account(sourceKeypair.publicKey(), '100'));
       rpcServer.simulateTransaction.mockResolvedValue(makeSimulation('1000'));

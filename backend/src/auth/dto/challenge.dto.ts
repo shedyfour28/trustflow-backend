@@ -13,3 +13,11 @@ export class ChallengeDto {
   })
   address!: string;
 }
+
+/** Fails fast at startup if required challenge TTL setting is missing (#1174). */
+export function assertChallengeSettingPresent(value: string | undefined, name = 'AUTH_CHALLENGE_TTL_MS'): string {
+  if (!value || value.trim().length === 0) {
+    throw new Error(`Missing required auth challenge setting: ${name}`);
+  }
+  return value.trim();
+}

@@ -2,33 +2,53 @@ import { join } from 'path';
 import { existsSync } from 'fs';
 
 /**
- * Loads environment variables from .env files into process.env.
+ * Documented configuration source precedence order (highest to lowest) (#1064):
+ *   1. Real environment variables already present in `process.env` (including secrets-manager injections)
+ *   2. `backend/.env.<NODE_ENV>.local` (when `NODE_ENV` is set, e.g. `.env.staging.local`)
+ *   3. `backend/.env.<NODE_ENV>` (environment-specific overrides, e.g. `.env.staging`, `.env.production`)
+ *   4. `backend/.env.local` (developer-local overrides)
+ *   5. `backend/.env` (primary base configuration file)
+ *   6. Root `../.env` (fallback)
  *
- * Precedence rule (#920):
- * If both root `.env` and `backend/.env` exist, `backend/.env` takes precedence
- * as the documented primary source of truth for the backend application.
- * When both exist, a warning is emitted so users with stale root `.env` files
- * are explicitly informed of the precedence.
- * Real environment variables already present in process.env always take precedence
- * over any file.
+ * Because Node's `process.loadEnvFile()` never overwrites variables already set in `process.env`,
+ * loading files from highest-precedence to lowest-precedence guarantees that more specific
+ * sources always win deterministically.
  */
+export function resolveDotEnvCandidates(
+  cwd: string = process.cwd(),
+  nodeEnv: string | undefined = process.env.NODE_ENV,
+): string[] {
+  const candidates: string[] = [];
+  const trimmedEnv = nodeEnv?.trim();
+
+  if (trimmedEnv) {
+    candidates.push(join(cwd, `.env.${trimmedEnv}.local`));
+    candidates.push(join(cwd, `.env.${trimmedEnv}`));
+  }
+
+  candidates.push(join(cwd, '.env.local'));
+  candidates.push(join(cwd, '.env'));
+  candidates.push(join(cwd, '..', '.env'));
+
+  return candidates;
+}
+
 export function loadDotEnvFile(path?: string): void {
   if (!path) {
-    const defaultBackendEnv = join(process.cwd(), '.env');
-    const rootEnv = join(process.cwd(), '..', '.env');
+    const cwd = process.cwd();
+    const defaultBackendEnv = join(cwd, '.env');
+    const rootEnv = join(cwd, '..', '.env');
 
-    // Check if both backend/.env and root .env exist
     if (existsSync(defaultBackendEnv) && existsSync(rootEnv)) {
       console.warn(
         '[loadDotEnvFile] Warning: Both root .env and backend/.env detected. ' +
-        'backend/.env takes precedence as the primary configuration source.',
+          'backend/.env takes precedence as the primary configuration source.',
       );
     }
 
-    // Load backend/.env first (primary source of truth)
-    tryLoad(defaultBackendEnv);
-    // Then load root .env as fallback (Node process.loadEnvFile never overrides existing process.env variables)
-    tryLoad(rootEnv);
+    for (const candidate of resolveDotEnvCandidates(cwd, process.env.NODE_ENV)) {
+      tryLoad(candidate);
+    }
     return;
   }
 

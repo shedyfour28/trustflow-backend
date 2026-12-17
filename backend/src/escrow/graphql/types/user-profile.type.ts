@@ -42,8 +42,9 @@ export class UserProfileType {
   @Field({ nullable: true })
   avatarUrl?: string;
 
-  @Field({ nullable: true })
-  email?: string;
+  // No `email` field: this type has no notion of which caller is asking (unlike the REST
+  // mapper's `toProfileForViewer`), so any field here is visible to every GraphQL caller
+  // regardless of ownership — see #898.
 
   @Field()
   rating!: number;

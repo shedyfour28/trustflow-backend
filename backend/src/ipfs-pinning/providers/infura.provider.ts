@@ -5,6 +5,7 @@ import { PinProviderName } from './ipfs-provider.interface';
 import { buildSingleFileMultipart } from './multipart.util';
 import { config } from '../../config/env.config';
 import { RateLimitError } from './rate-limit-error';
+import { buildProviderErrorMessage } from './provider-error.util';
 
 const INFURA_IPFS_HOST = 'ipfs.infura.io';
 const INFURA_IPFS_PORT = 5001;
@@ -102,11 +103,11 @@ export class InfuraProvider extends BaseHttpPinProvider {
               reject(new RateLimitError('Infura', retryAfter));
               return;
             }
+            const raw = Buffer.concat(chunks).toString('utf8');
             if (res.statusCode >= 400) {
-              reject(new Error(`Infura request failed with status ${res.statusCode}`));
+              reject(new Error(buildProviderErrorMessage('Infura', res.statusCode, raw)));
               return;
             }
-            const raw = Buffer.concat(chunks).toString('utf8');
             resolve((raw ? JSON.parse(raw.split('\n')[0]) : undefined) as T);
           });
         },

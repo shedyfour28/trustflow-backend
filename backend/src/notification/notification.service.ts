@@ -268,6 +268,36 @@ export class NotificationService {
   }
 
   /**
+   * Alerts a wallet that a rotated refresh token was replayed (#1035) — the signal that a
+   * refresh token may have been stolen. Security alerts of this kind are sent regardless of
+   * notification preferences: a wallet that opted out of ordinary emails/push should still
+   * learn that its session may be compromised.
+   */
+  async notifyRefreshTokenReuseDetected(address: string): Promise<boolean> {
+    const subject = 'Security alert: suspicious activity on your TrustFlow session';
+    const body = this.buildTokenReuseEmailBody(address);
+
+    const emailSent = await this.sendEmail(address, subject, body);
+    const pushSent = await this.sendPushNotification(address, subject, body);
+    return emailSent || pushSent;
+  }
+
+  /**
+   * Alerts a wallet that it was granted admin privileges (#1031), so the owner isn't left to
+   * discover a privilege change by chance. Sent regardless of notification preferences, like
+   * other security-sensitive alerts in this file — opting out of ordinary emails/push should
+   * not also silence being told about new account-level privileges.
+   */
+  async notifyAdminRoleGranted(address: string): Promise<boolean> {
+    const subject = 'Your TrustFlow wallet was granted admin privileges';
+    const body = this.buildAdminRoleGrantedEmailBody(address);
+
+    const emailSent = await this.sendEmail(address, subject, body);
+    const pushSent = await this.sendPushNotification(address, subject, body);
+    return emailSent || pushSent;
+  }
+
+  /**
    * Dispatch a milestone event notification, short-circuiting before payload
    * construction if the recipient opted out of milestone notifications (#932).
    */
@@ -315,6 +345,51 @@ export class NotificationService {
         <td style="padding: 8px; border: 1px solid #ddd;">${data.status}</td></tr>
   </table>
   ${data.message ? `<p>${data.message}</p>` : ''}
+</body>
+</html>`;
+  }
+
+  /**
+   * Build HTML email body for refresh-token reuse (possible theft) alerts
+   */
+  private buildTokenReuseEmailBody(address: string): string {
+    return `
+<!DOCTYPE html>
+<html>
+<body style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+  <h2 style="color: #e74c3c;">Suspicious Activity Detected</h2>
+  <p>Hello,</p>
+  <p>
+    We detected that an already-used session token for wallet
+    <strong>${address}</strong> was presented again. This can happen if a session token was
+    copied or stolen, so as a precaution we have signed out every device using that session.
+  </p>
+  <p style="color: #e74c3c; font-weight: bold;">
+    If this wasn't you, we recommend reviewing recent activity on your account.
+  </p>
+  <p>If this was simply a glitch on your end (e.g. a retried request), you can safely sign in again.</p>
+</body>
+</html>`;
+  }
+
+  /**
+   * Build HTML email body for an admin role grant
+   */
+  private buildAdminRoleGrantedEmailBody(address: string): string {
+    return `
+<!DOCTYPE html>
+<html>
+<body style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+  <h2 style="color: #e67e22;">Admin Privileges Granted</h2>
+  <p>Hello,</p>
+  <p>
+    Wallet <strong>${address}</strong> was just granted admin access to TrustFlow's protocol
+    dashboard and admin-only endpoints.
+  </p>
+  <p style="color: #e74c3c; font-weight: bold;">
+    If you did not expect this, contact an existing admin immediately — admin access can be
+    revoked at runtime via POST /admin/addresses/revoke without waiting for a redeploy.
+  </p>
 </body>
 </html>`;
   }

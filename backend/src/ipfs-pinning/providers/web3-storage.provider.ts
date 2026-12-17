@@ -4,6 +4,7 @@ import { BaseHttpPinProvider } from './base-http-pin.provider';
 import { PinProviderName } from './ipfs-provider.interface';
 import { config } from '../../config/env.config';
 import { RateLimitError } from './rate-limit-error';
+import { buildProviderErrorMessage } from './provider-error.util';
 
 const WEB3_STORAGE_API_HOST = 'api.web3.storage';
 
@@ -94,11 +95,11 @@ export class Web3StorageProvider extends BaseHttpPinProvider {
               reject(new RateLimitError('web3.storage', retryAfter));
               return;
             }
+            const raw = Buffer.concat(chunks).toString('utf8');
             if (res.statusCode >= 400) {
-              reject(new Error(`web3.storage request failed with status ${res.statusCode}`));
+              reject(new Error(buildProviderErrorMessage('web3.storage', res.statusCode, raw)));
               return;
             }
-            const raw = Buffer.concat(chunks).toString('utf8');
             resolve((raw ? JSON.parse(raw) : undefined) as T);
           });
         },

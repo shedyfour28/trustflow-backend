@@ -225,6 +225,7 @@ describe('Environment Configuration', () => {
       TRUSTFLOW_CONTRACT_ID: 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFCT4',
       REDIS_URL: 'redis://localhost:6379',
       SENTRY_DSN: 'https://example@sentry.io/123456',
+      METRICS_AUTH_TOKEN: 'metrics-token-at-least-16-chars',
     };
 
     const { validateEnv: freshValidateEnv } = jest.requireActual('./env.config');
@@ -303,6 +304,33 @@ describe('Environment Configuration', () => {
     };
     const { validateEnv: freshValidateEnv } = jest.requireActual('./env.config');
     expect(() => freshValidateEnv()).toThrow('SOROBAN_RPC_URL is required in production');
+  });
+
+  it('requires METRICS_AUTH_TOKEN in production (#889)', () => {
+    process.env = {
+      NODE_ENV: 'production',
+      JWT_SECRET: 'production-secret-at-least-32-chars-long',
+      REDIS_URL: 'redis://localhost:6379',
+      CORS_ORIGIN: 'https://trustflow.io',
+      SOROBAN_RPC_URL: 'https://soroban-rpc.stellar.org',
+    };
+    const { validateEnv: freshValidateEnv } = jest.requireActual('./env.config');
+    expect(() => freshValidateEnv()).toThrow('METRICS_AUTH_TOKEN is required in production');
+  });
+
+  it('rejects a placeholder METRICS_AUTH_TOKEN in production (#889)', () => {
+    process.env = {
+      NODE_ENV: 'production',
+      JWT_SECRET: 'production-secret-at-least-32-chars-long',
+      REDIS_URL: 'redis://localhost:6379',
+      CORS_ORIGIN: 'https://trustflow.io',
+      SOROBAN_RPC_URL: 'https://soroban-rpc.stellar.org',
+      METRICS_AUTH_TOKEN: 'change-me-in-production',
+    };
+    const { validateEnv: freshValidateEnv } = jest.requireActual('./env.config');
+    expect(() => freshValidateEnv()).toThrow(
+      'METRICS_AUTH_TOKEN must not be a placeholder value in production',
+    );
   });
 
   it('rejects RATE_LIMIT_ABUSE_THRESHOLD that exceeds 10x window seconds (#921)', () => {

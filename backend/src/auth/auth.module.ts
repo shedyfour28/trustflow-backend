@@ -6,7 +6,8 @@ import { AuthController } from './auth.controller';
 import { JwtStrategy } from './jwt.strategy';
 import { NonceStoreService } from './nonce-store.service';
 import { RefreshTokenStoreService } from './refresh-token-store.service';
-import { config, JWT_ALGORITHM } from '../config/env.config';
+import { NotificationService } from '../notification/notification.service';
+import { config, JWT_ALGORITHM, JWT_AUDIENCE } from '../config/env.config';
 
 @Module({
   imports: [
@@ -18,12 +19,22 @@ import { config, JWT_ALGORITHM } from '../config/env.config';
     JwtModule.registerAsync({
       useFactory: () => ({
         secret: config.JWT_SECRET,
-        signOptions: { algorithm: JWT_ALGORITHM, expiresIn: '24h' },
+        signOptions: { algorithm: JWT_ALGORITHM, audience: JWT_AUDIENCE, expiresIn: '24h' },
       }),
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, JwtStrategy, NonceStoreService, RefreshTokenStoreService],
+  // NotificationService (not NotificationModule — its `imports: [MilestoneNotificationsModule]`
+  // pulls in a `socket.io` import that isn't installed, see milestone-notifications.gateway.ts)
+  // is provided directly so RefreshTokenStoreService can alert a wallet when a rotated refresh
+  // token is replayed (#1035).
+  providers: [
+    AuthService,
+    JwtStrategy,
+    NonceStoreService,
+    RefreshTokenStoreService,
+    NotificationService,
+  ],
   exports: [AuthService],
 })
 export class AuthModule {}

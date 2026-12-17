@@ -10,7 +10,10 @@ import { config } from '../../config/env.config';
 export { PG_POOL, PG_READ_POOLS } from './database.constants';
 
 const DEFAULT_POOL_MAX = 10;
-const DEFAULT_IDLE_TIMEOUT_MS = 30_000;
+// Kept below typical proxy/load-balancer keepalive windows (30-60s) so idle
+// connections are evicted before being silently closed upstream (#1059).
+export const DEFAULT_IDLE_TIMEOUT_MS = 10_000;
+const DEFAULT_KEEPALIVE_INITIAL_DELAY_MS = 10_000;
 const DEFAULT_CONNECTION_TIMEOUT_MS = 5_000;
 const DEFAULT_PORT = 5432;
 const DEFAULT_RETRY_ATTEMPTS = 5;
@@ -177,6 +180,8 @@ export function buildPoolConfig(env?: NodeJS.ProcessEnv): PoolConfig | null {
       source.DB_POOL_CONNECTION_TIMEOUT_MS,
       DEFAULT_CONNECTION_TIMEOUT_MS,
     ),
+    keepAlive: true,
+    keepAliveInitialDelayMillis: DEFAULT_KEEPALIVE_INITIAL_DELAY_MS,
     ssl: buildSslConfig(source),
   };
 
@@ -222,6 +227,8 @@ export function buildReplicaPoolConfigs(): PoolConfig[] {
       idleTimeoutMillis: config.DB_POOL_IDLE_TIMEOUT_MS ?? DEFAULT_IDLE_TIMEOUT_MS,
       connectionTimeoutMillis:
         config.DB_POOL_CONNECTION_TIMEOUT_MS ?? DEFAULT_CONNECTION_TIMEOUT_MS,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: DEFAULT_KEEPALIVE_INITIAL_DELAY_MS,
       ssl: buildSslConfig(sslEnv),
     }));
 }
@@ -317,3 +324,15 @@ export function buildReplicaPoolConfigs(): PoolConfig[] {
   exports: [PG_POOL, PG_READ_POOLS, DatabaseService],
 })
 export class DatabaseModule {}
+
+/** Tracks connection/pool failure counts for observability (#1182). */
+let databaseFailureCount = 0;
+
+export function recordDatabaseFailure(): number {
+  databaseFailureCount += 1;
+  return databaseFailureCount;
+}
+
+export function getDatabaseFailureCount(): number {
+  return databaseFailureCount;
+}

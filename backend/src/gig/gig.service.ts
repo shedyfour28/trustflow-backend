@@ -28,6 +28,7 @@ import {
 import { OutboxService } from '../outbox/outbox.service';
 import { EscrowService } from '../escrow/escrow.service';
 import { config } from '../config/env.config';
+import { DEFAULT_PAGE_LIMIT } from '../common/pagination';
 import { amountGreaterThanOrEqual, amountLessThanOrEqual } from '../common/amount';
 import { normalizePagination, paginate } from '../common/pagination';
 import { excludeSoftDeleted } from '../common/database/soft-delete';
@@ -64,7 +65,7 @@ export class GigService implements OnModuleInit {
     private readonly metrics: MetricsService,
     @Optional() private readonly outbox?: OutboxService,
     @Optional() private readonly escrowService?: EscrowService,
-  ) {}
+  ) { }
 
   /**
    * In production, a missing Redis client means every gig write would silently start
@@ -76,7 +77,7 @@ export class GigService implements OnModuleInit {
     if (!this.redis && config.NODE_ENV === 'production') {
       throw new Error(
         'GigService requires REDIS_URL to be configured in production — refusing to start ' +
-          'with per-instance in-memory storage, which would silently diverge across instances.',
+        'with per-instance in-memory storage, which would silently diverge across instances.',
       );
     }
   }
@@ -180,7 +181,7 @@ export class GigService implements OnModuleInit {
 
     const total = gigs.length;
     const offset = options?.offset ?? 0;
-    const limit = options?.limit ?? 20;
+    const limit = options?.limit ?? DEFAULT_PAGE_LIMIT;
     const data = gigs.slice(offset, offset + limit);
     return { data, total };
   }
@@ -231,7 +232,7 @@ export class GigService implements OnModuleInit {
     if (cached) return cached;
 
     const all = await this.findAll();
-    let filtered = all
+    let filtered = excludeSoftDeleted(all)
       .filter(g => g.status === status)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
@@ -571,7 +572,7 @@ export class GigService implements OnModuleInit {
     this.metrics.increment(GIG_PERSISTENCE_FALLBACK_METRIC, { operation });
     this.logger.error(
       `Redis unavailable for gig.${operation}, falling back to per-instance memory ` +
-        '(multi-instance state will diverge until Redis recovers)',
+      '(multi-instance state will diverge until Redis recovers)',
       err instanceof Error ? err.stack : String(err),
     );
   }

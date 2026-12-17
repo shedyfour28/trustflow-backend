@@ -1,3 +1,8 @@
+/**
+ * Fields read and written by this module (#1186):
+ * - Writes metadata key `SKIP_TIMEOUT_KEY` (`true`) onto route handler / controller reflection metadata.
+ * - Read by `TimeoutInterceptor` via `Reflector.getAllAndOverride<boolean>(SKIP_TIMEOUT_KEY, [handler, class])`.
+ */
 import { SetMetadata } from '@nestjs/common';
 
 /**

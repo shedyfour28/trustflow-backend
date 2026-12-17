@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { MAX_BASE64_CONTENT_LENGTH } from '../ipfs-pinning/ipfs-pinning.types';
 
+export const MAX_DELIVERABLE_ATTACHMENTS = 20;
+
 const STELLAR_ADDRESS_REGEX = /^G[A-Z2-7]{55}$/;
 const BASE64_BODY_REGEX = /^[A-Za-z0-9+/]*={0,2}$/;
 
@@ -35,6 +37,22 @@ export const UploadDeliverableSchema = z
       .refine(isValidIpfsCid, { message: 'fileHash must be a valid, non-empty IPFS CID' })
       .optional(),
     filename: z.string().min(1).max(255),
+    attachments: z
+      .array(
+        z.object({
+          filename: z.string().min(1).max(255),
+          fileHash: z
+            .string()
+            .refine(isValidIpfsCid, { message: 'attachment fileHash must be a valid IPFS CID' })
+            .optional(),
+          content: z.string().min(1).max(MAX_BASE64_CONTENT_LENGTH).optional(),
+        }),
+      )
+      .max(
+        MAX_DELIVERABLE_ATTACHMENTS,
+        `attachments cannot exceed ${MAX_DELIVERABLE_ATTACHMENTS} files per deliverable submission`,
+      )
+      .optional(),
   })
   .refine(data => Boolean(data.content || data.fileHash), {
     message: 'Either content or a valid fileHash must be provided',

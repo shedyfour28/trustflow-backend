@@ -46,6 +46,11 @@ describe('redaction', () => {
       'pinataJwt',
       'signature',
       'key',
+      // #1036: the raw bytes of a signed auth challenge must be caught whether the key
+      // merely starts with "signature" or ends with it.
+      'signatureBytes',
+      'rawSignatureBytes',
+      'challengeSignatureBytes',
     ])('treats %s as sensitive', key => {
       expect(isSensitiveKey(key)).toBe(true);
     });
@@ -97,6 +102,18 @@ describe('redaction', () => {
       expect(result.user.profile.apiKey).toBe(REDACTED);
       expect(result.user.profile.name).toBe('bob');
       expect(result.user.sessions[0].token).toBe(REDACTED);
+    });
+
+    it('redacts raw signature bytes logged under a "signatureBytes"-shaped key (#1036)', () => {
+      const result = redactValue({
+        address: 'GABCDE',
+        signatureBytes: 'c2lnbmF0dXJlLWJ5dGVz',
+        timestamp: 1234,
+      }) as Record<string, unknown>;
+
+      expect(result.signatureBytes).toBe(REDACTED);
+      expect(JSON.stringify(result)).not.toContain('c2lnbmF0dXJlLWJ5dGVz');
+      expect(result.address).toBe('GABCDE');
     });
 
     it('scrubs a secret that was interpolated into a non-sensitive field', () => {

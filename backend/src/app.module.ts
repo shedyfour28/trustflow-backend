@@ -2,6 +2,8 @@ import { Module, NestModule, MiddlewareConsumer } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
 import { LoggingModule } from './common/logging/logging.module';
 import { CorrelationIdMiddleware } from './common/logging/correlation-id.middleware';
+import { RequestScopeModule } from './common/request-scope/request-scope.module';
+import { RequestScopedCacheMiddleware } from './common/request-scope/request-scoped-cache.middleware';
 import { ShutdownModule } from './common/shutdown/shutdown.module';
 import { DrainMiddleware } from './common/shutdown/drain.middleware';
 import { RedisModule } from './common/redis/redis.module';
@@ -35,6 +37,7 @@ import { CacheModule } from './common/cache.module';
   imports: [
     ScheduleModule.forRoot(),
     CacheModule,
+    RequestScopeModule,
     LoggingModule,
     ShutdownModule,
     SentryModule,
@@ -71,6 +74,9 @@ export class AppModule implements NestModule {
     // route handlers, so that a request rejected with 503 during a shutdown is still logged
     // with its correlation ID rather than silently shed.
     consumer.apply(CorrelationIdMiddleware).forRoutes('*');
+    // Opens the per-request memoization context (#902) around the rest of the chain,
+    // including route handlers, so services can de-duplicate repeated reads within one request.
+    consumer.apply(RequestScopedCacheMiddleware).forRoutes('*');
     consumer.apply(DrainMiddleware).forRoutes('*');
   }
 }

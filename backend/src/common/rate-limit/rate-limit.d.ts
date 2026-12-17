@@ -6,6 +6,7 @@ declare module 'ioredis' {
       bucketKey: string,
       lockoutKey: string,
       abuseKey: string,
+      idempotencyKey: string,
       capacity: number,
       refillMs: number,
       bucketTtlMs: number,
@@ -14,6 +15,7 @@ declare module 'ioredis' {
       abuseThreshold: number,
       lockoutSeconds: number,
       member: string,
+      idempotencyTtlSeconds: number,
     ): Result<[number, number], Context>;
   }
 
@@ -22,6 +24,7 @@ declare module 'ioredis' {
       bucketKey: string,
       lockoutKey: string,
       abuseKey: string,
+      idempotencyKey: string,
       capacity: number,
       refillMs: number,
       bucketTtlMs: number,
@@ -30,6 +33,7 @@ declare module 'ioredis' {
       abuseThreshold: number,
       lockoutSeconds: number,
       member: string,
+      idempotencyTtlSeconds: number,
     ): ChainableCommander;
   }
 }

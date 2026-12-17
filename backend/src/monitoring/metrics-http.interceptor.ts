@@ -3,13 +3,15 @@ import { SanitizedLogger } from '../common/logging/sanitized-logger';
 import { Observable } from 'rxjs';
 import { tap, catchError } from 'rxjs/operators';
 import { Request, Response } from 'express';
-import { MetricsService } from './metrics.service';
+import { HTTP_DURATION_BUCKETS_SECONDS, MetricsService } from './metrics.service';
+
+const HTTP_REQUEST_DURATION_SECONDS = 'http_request_duration_seconds';
 
 /**
  * MetricsHttpInterceptor automatically instruments all HTTP requests and responses.
  * Tracks:
  * - http_requests_total: total number of requests by method and route
- * - http_request_duration_seconds: request latency in milliseconds by route
+ * - http_request_duration_seconds: request latency (histogram, seconds) by route and status
  * - http_requests_errors_total: error count by status code and route
  * - http_requests_success_total: success count by status code and route
  */
@@ -37,12 +39,16 @@ export class MetricsHttpInterceptor implements NestInterceptor {
       tap(() => {
         const duration = Date.now() - startTime;
         const statusCode = response.statusCode;
+        const durationLabels = { route, status_code: String(statusCode) };
 
         // Track request duration
-        this.metrics.increment('http_request_duration_seconds', {
-          route,
-          status_code: String(statusCode),
-        });
+        this.metrics.registerHistogram(
+          HTTP_REQUEST_DURATION_SECONDS,
+          'HTTP request duration in seconds',
+          HTTP_DURATION_BUCKETS_SECONDS,
+          durationLabels,
+        );
+        this.metrics.observeHistogramMs(HTTP_REQUEST_DURATION_SECONDS, duration, durationLabels);
 
         // Track successful response
         if (statusCode < 400) {

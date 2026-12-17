@@ -21,6 +21,7 @@ import { OutboxService } from '../outbox/outbox.service';
 import { AuditService } from '../audit/audit.service';
 import { config } from '../config/env.config';
 import { generateId, sumAmounts } from './util.helper';
+import { DEFAULT_PAGE_LIMIT } from '../common/pagination';
 
 const ESCROW_KEY_PREFIX = 'escrow:';
 const MILESTONE_KEY_PREFIX = 'milestone:';
@@ -159,7 +160,7 @@ export class EscrowService implements OnModuleInit {
     private readonly metrics: MetricsService,
     @Optional() private readonly outbox?: OutboxService,
     @Optional() private readonly audit?: AuditService,
-  ) {}
+  ) { }
 
   /**
    * In production, a missing Redis client means every escrow write would silently start
@@ -172,7 +173,7 @@ export class EscrowService implements OnModuleInit {
     if (!this.redis && config.NODE_ENV === 'production') {
       throw new Error(
         'EscrowService requires REDIS_URL to be configured in production — refusing to start ' +
-          'with per-instance in-memory storage, which would silently diverge across instances.',
+        'with per-instance in-memory storage, which would silently diverge across instances.',
       );
     }
   }
@@ -271,7 +272,7 @@ export class EscrowService implements OnModuleInit {
   async findByDepositor(
     address: string,
     offset = 0,
-    limit = 20,
+    limit = DEFAULT_PAGE_LIMIT,
     filter: EscrowListFilter = {},
   ): Promise<{ data: Escrow[]; total: number }> {
     let all: Escrow[];
@@ -361,7 +362,7 @@ export class EscrowService implements OnModuleInit {
     if (expectedVersion !== undefined && escrow.version !== expectedVersion) {
       throw new ConflictException(
         `Escrow version mismatch: expected ${expectedVersion}, found ${escrow.version}. ` +
-          'The escrow was modified concurrently; retry reconciliation with fresh chain state.',
+        'The escrow was modified concurrently; retry reconciliation with fresh chain state.',
       );
     }
     if (patch.status !== undefined) {
@@ -377,19 +378,27 @@ export class EscrowService implements OnModuleInit {
 
   /**
    * Overwrites status (and optionally the manual-review flag) directly, bypassing the normal
-   * transition guards — used by dispute-saga compensating actions.
+   * transition guards — used by dispute-saga compensating actions. When the correction lands on
+   * a terminal status (`released`/`cancelled`), the matching outbox event is still emitted so the
+   * reputation and notification side effects that a normal release/cancel would trigger aren't
+   * silently skipped (#1034).
    */
   async correctStatus(id: string, patch: StatusCorrection): Promise<Escrow> {
     const escrow = await this.findById(id);
     if (!escrow) throw new NotFoundException('Escrow not found');
-    if (patch.status !== undefined) escrow.status = patch.status;
+    let eventType: string | undefined;
+    if (patch.status !== undefined) {
+      escrow.status = patch.status;
+      if (patch.status === 'released') eventType = ESCROW_EVENTS.ESCROW_RELEASED;
+      else if (patch.status === 'cancelled') eventType = ESCROW_EVENTS.ESCROW_CANCELLED;
+    }
     if (patch.requiresManualReview !== undefined)
       escrow.requiresManualReview = patch.requiresManualReview;
     if (patch.clearDispute) {
       delete escrow.disputeReason;
       delete escrow.disputedAt;
     }
-    await this.persist(escrow);
+    await this.persist(escrow, eventType);
     return escrow;
   }
 
@@ -796,7 +805,7 @@ export class EscrowService implements OnModuleInit {
     this.metrics.increment(ESCROW_PERSISTENCE_FALLBACK_METRIC, { operation });
     this.logger.error(
       `Redis unavailable for escrow.${operation}, falling back to per-instance memory ` +
-        '(multi-instance state will diverge until Redis recovers)',
+      '(multi-instance state will diverge until Redis recovers)',
       err instanceof Error ? err.stack : String(err),
     );
   }

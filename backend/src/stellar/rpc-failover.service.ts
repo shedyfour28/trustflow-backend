@@ -97,19 +97,18 @@ export class RpcFailoverService {
         endpoint.healthy = false;
         endpoint.failureCount++;
         endpoint.lastError = `HTTP ${response.status}`;
+
+        // A node that's up but returning 5xx (e.g. its own maintenance/overload) must trigger
+        // failover the same way a connection-level failure does (#899) — otherwise traffic
+        // keeps hitting the degraded node until it happens to recover on its own.
+        this.maybeSwitchHorizonEndpoint(endpoint);
       }
     } catch (error) {
       endpoint.healthy = false;
       endpoint.failureCount++;
       endpoint.lastError = error instanceof Error ? error.message : 'Unknown error';
 
-      // If current endpoint is unhealthy, try to switch to a healthy one
-      if (
-        endpoint.url === this.currentHorizonEndpoint &&
-        endpoint.failureCount >= this.MAX_FAILURES_BEFORE_UNHEALTHY
-      ) {
-        this.switchToHealthyHorizonEndpoint();
-      }
+      this.maybeSwitchHorizonEndpoint(endpoint);
     } finally {
       endpoint.lastChecked = new Date();
     }
@@ -146,26 +145,46 @@ export class RpcFailoverService {
           endpoint.healthy = false;
           endpoint.failureCount++;
           endpoint.lastError = `Unhealthy status: ${JSON.stringify(data)}`;
+          this.maybeSwitchSorobanEndpoint(endpoint);
         }
       } else {
         endpoint.healthy = false;
         endpoint.failureCount++;
         endpoint.lastError = `HTTP ${response.status}`;
+
+        // A node that's up but returning 5xx (e.g. its own maintenance/overload) must trigger
+        // failover the same way a connection-level failure does (#899) — otherwise traffic
+        // keeps hitting the degraded node until it happens to recover on its own.
+        this.maybeSwitchSorobanEndpoint(endpoint);
       }
     } catch (error) {
       endpoint.healthy = false;
       endpoint.failureCount++;
       endpoint.lastError = error instanceof Error ? error.message : 'Unknown error';
 
-      // If current endpoint is unhealthy, try to switch to a healthy one
-      if (
-        endpoint.url === this.currentSorobanEndpoint &&
-        endpoint.failureCount >= this.MAX_FAILURES_BEFORE_UNHEALTHY
-      ) {
-        this.switchToHealthySorobanEndpoint();
-      }
+      this.maybeSwitchSorobanEndpoint(endpoint);
     } finally {
       endpoint.lastChecked = new Date();
+    }
+  }
+
+  /** Trigger failover once a Horizon endpoint's failure count crosses the threshold (#899). */
+  private maybeSwitchHorizonEndpoint(endpoint: EndpointStatus): void {
+    if (
+      endpoint.url === this.currentHorizonEndpoint &&
+      endpoint.failureCount >= this.MAX_FAILURES_BEFORE_UNHEALTHY
+    ) {
+      this.switchToHealthyHorizonEndpoint();
+    }
+  }
+
+  /** Trigger failover once a Soroban RPC endpoint's failure count crosses the threshold (#899). */
+  private maybeSwitchSorobanEndpoint(endpoint: EndpointStatus): void {
+    if (
+      endpoint.url === this.currentSorobanEndpoint &&
+      endpoint.failureCount >= this.MAX_FAILURES_BEFORE_UNHEALTHY
+    ) {
+      this.switchToHealthySorobanEndpoint();
     }
   }
 

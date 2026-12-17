@@ -1,4 +1,13 @@
-import { Controller, ForbiddenException, Get, Param, Query, Req, UseGuards } from '@nestjs/common';
+import {
+  Controller,
+  ForbiddenException,
+  Get,
+  Header,
+  Param,
+  Query,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiOperation,
@@ -19,6 +28,13 @@ interface AuthenticatedRequest {
   user: { address: string; sub: string };
 }
 
+/**
+ * None of these routes sit behind an application-level cache — `ReputationService` reads
+ * `ReputationScoreStore` (Redis-backed) directly on every call, so a score always reflects the
+ * latest materialized record with no independent TTL to go stale (#884). `Cache-Control:
+ * no-store` on each handler makes that guarantee explicit to any intermediary (browser, proxy,
+ * CDN) that might otherwise be tempted to cache a GET response on its own.
+ */
 @ApiTags('Reputation')
 @Controller('reputation')
 export class ReputationController {
@@ -41,6 +57,7 @@ export class ReputationController {
     description: `Maximum number of top-ranked entries to return. Falls back to ${REPUTATION_LEADERBOARD_DEFAULT_LIMIT} if omitted or not a positive number.`,
   })
   @ApiResponse({ status: 200, type: [ReputationScoreResponseDto] })
+  @Header('Cache-Control', 'no-store')
   getLeaderboard(@Query('limit') limit?: string) {
     const parsed = Number(limit);
     const effectiveLimit =
@@ -62,6 +79,7 @@ export class ReputationController {
   })
   @ApiParam({ name: 'address', example: 'GXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX' })
   @ApiResponse({ status: 200, type: ReputationScoreResponseDto })
+  @Header('Cache-Control', 'no-store')
   getScore(@Param('address') address: string) {
     return this.reputationService.getScore(address);
   }
@@ -80,6 +98,7 @@ export class ReputationController {
   @ApiParam({ name: 'address', example: 'GXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX' })
   @ApiResponse({ status: 200, type: ReputationScoreBreakdownResponseDto })
   @ApiResponse({ status: 403, description: 'Caller is neither the address owner nor an admin' })
+  @Header('Cache-Control', 'no-store')
   getScoreBreakdown(@Param('address') address: string, @Req() req: AuthenticatedRequest) {
     const isOwner = req.user.address === address;
     if (!isOwner && !isAdminAddress(req.user.address, config.ADMIN_ADDRESSES)) {

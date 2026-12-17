@@ -38,7 +38,13 @@ const SENSITIVE_KEY_PATTERNS: readonly RegExp[] = [
   /api[-_]?key/i,
   /^key$/i,
   /private[-_]?key/i,
-  /sign(ature)?$/i,
+  // `sign`/`signature` as a suffix (e.g. a field literally named `sign`, or `userSign`), plus
+  // `signature` as a bare substring so a key like `signatureBytes` or `rawSignature` is also
+  // caught (#1036) — the original suffix-only anchor let the raw bytes of a signed auth
+  // challenge escape redaction whenever they were logged under a key that merely *starts*
+  // with "signature" rather than ending in it.
+  /sign$/i,
+  /signature/i,
   /authorization/i,
   /^auth$/i,
   /credential/i,
@@ -54,6 +60,14 @@ const SENSITIVE_KEY_PATTERNS: readonly RegExp[] = [
   /pinata/i,
   /client[-_]?secret/i,
   /^bearer$/i,
+  // Recently added sensitive DTO fields (#1057): webhook/signing/encryption keys,
+  // MFA/OTP verification codes, recovery phrases, and payout/banking identifiers.
+  /signing[-_]?key/i,
+  /encryption[-_]?key/i,
+  /access[-_]?key/i,
+  /recovery[-_]?phrase/i,
+  /^(otp|mfa[-_]?code|verification[-_]?code|two[-_]?factor[-_]?code)$/i,
+  /bank[-_]?account|iban|routing[-_]?number|ssn|tax[-_]?id/i,
 ];
 
 /** Value-shaped credential patterns, applied to free text. Each replaces the whole match. */
@@ -234,4 +248,26 @@ export function redactIp(ip: string | undefined): string {
   if (ipv4) return `${ipv4[1]}.x.x.x`;
   if (ip === '::1' || ip === '::ffff:127.0.0.1') return 'loopback';
   return 'redacted';
+}
+
+/**
+ * Allowlist-based redaction helper (#1057): returns a shallow copy containing
+ * ONLY keys listed in `allowedKeys` (still scrubbing string values), replacing
+ * every unlisted key with {@link REDACTED} so newly added sensitive DTO fields
+ * can never leak by omission.
+ */
+export function redactWithAllowlist<T extends Record<string, unknown>>(
+  input: T,
+  allowedKeys: ReadonlySet<string> | readonly string[],
+): Record<string, unknown> {
+  const allow = allowedKeys instanceof Set ? allowedKeys : new Set(allowedKeys);
+  const output: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(input)) {
+    if (allow.has(key) && !isSensitiveKey(key)) {
+      output[key] = redactValue(value);
+    } else {
+      output[key] = REDACTED;
+    }
+  }
+  return output;
 }

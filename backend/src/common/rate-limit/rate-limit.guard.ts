@@ -37,6 +37,11 @@ const DEFAULT_DURATION = 60;
 const REDIS_ERROR_LOG_INTERVAL_MS = 30_000;
 /** `Retry-After` advertised when a `deny` policy rejects a request during a Redis outage. */
 const REDIS_ERROR_RETRY_AFTER_SECONDS = 5;
+/**
+ * How long a single attempt's idempotency key lives — only needs to outlast the window in
+ * which ioredis's own `maxRetriesPerRequest` could resend the command underneath it (#1039).
+ */
+const RATE_LIMIT_IDEMPOTENCY_TTL_SECONDS = 10;
 
 export type RateLimitIdentity = {
   scope: 'ip' | 'wallet';
@@ -64,14 +69,15 @@ interface RateLimitRequest {
  * every API node — instead of each node's own `Date.now()`, so skewed node clocks no longer
  * produce inconsistent refill/abuse-window math.
  *
- * KEYS[1] = bucket key, KEYS[2] = lockout key, KEYS[3] = abuse key (all three share a
- * `{...}` hash tag over the identity+route so they land on the same Redis Cluster slot —
- * required for this script to run at all once Redis is clustered).
+ * KEYS[1] = bucket key, KEYS[2] = lockout key, KEYS[3] = abuse key, KEYS[4] = idempotency
+ * key (all four share a `{...}` hash tag over the identity+route so they land on the same
+ * Redis Cluster slot — required for this script to run at all once Redis is clustered).
  *
  * ARGV[1] = capacity, ARGV[2] = refill window (ms), ARGV[3] = bucket key TTL (ms),
  * ARGV[4] = abuse window (ms), ARGV[5] = abuse window (seconds, for EXPIRE),
  * ARGV[6] = abuse threshold, ARGV[7] = lockout duration (seconds),
- * ARGV[8] = unique member for this attempt's abuse-window ZSET entry.
+ * ARGV[8] = unique member for this attempt's abuse-window ZSET entry (and idempotency
+ * token — see below), ARGV[9] = idempotency key TTL (seconds).
  *
  * Returns { allowed: 0 | 1, retryAfter: seconds }.
  */
@@ -79,6 +85,7 @@ const RATE_LIMIT_SCRIPT = `
 local bucket_key = KEYS[1]
 local lockout_key = KEYS[2]
 local abuse_key = KEYS[3]
+local idempotency_key = KEYS[4]
 
 local capacity = tonumber(ARGV[1])
 local refill_ms = tonumber(ARGV[2])
@@ -88,55 +95,78 @@ local abuse_window_seconds = tonumber(ARGV[5])
 local abuse_threshold = tonumber(ARGV[6])
 local lockout_seconds = tonumber(ARGV[7])
 local member = ARGV[8]
+local idempotency_ttl_seconds = tonumber(ARGV[9])
+
+-- Idempotency guard (#1039): the client's ioredis instance (maxRetriesPerRequest) can
+-- resend this exact command if the connection drops after Redis already ran it but before
+-- the reply made it back. member is a fresh token per logical attempt but stays fixed
+-- across such a resend, since it is baked into the command args ioredis replays verbatim -
+-- so replaying the cached decision for it, instead of re-running the script, keeps a
+-- lost-reply retry from consuming a second token or counting a second abuse hit.
+local cached = redis.call('GET', idempotency_key)
+if cached then
+  local sep = string.find(cached, ':')
+  return { tonumber(string.sub(cached, 1, sep - 1)), tonumber(string.sub(cached, sep + 1)) }
+end
+
+local result_allowed
+local result_value
 
 local time = redis.call('TIME')
 local now = (tonumber(time[1]) * 1000) + math.floor(tonumber(time[2]) / 1000)
 
 local lockout_pttl = redis.call('PTTL', lockout_key)
 if lockout_pttl and lockout_pttl > 0 then
-  return {0, math.ceil(lockout_pttl / 1000)}
+  result_allowed = 0
+  result_value = math.ceil(lockout_pttl / 1000)
+else
+  local bucket = redis.call('HMGET', bucket_key, 'tokens', 'updatedAt')
+  local tokens = tonumber(bucket[1])
+  local updated_at = tonumber(bucket[2])
+
+  if tokens == nil then
+    tokens = capacity
+    updated_at = now
+  end
+
+  local elapsed = math.max(0, now - updated_at)
+  tokens = math.min(capacity, tokens + (elapsed * capacity / refill_ms))
+
+  if tokens >= 1 then
+    tokens = tokens - 1
+    redis.call('HSET', bucket_key, 'tokens', tokens, 'updatedAt', now)
+    redis.call('PEXPIRE', bucket_key, bucket_ttl_ms)
+    result_allowed = 1
+    result_value = math.floor(tokens)
+  else
+    redis.call('HSET', bucket_key, 'tokens', tokens, 'updatedAt', now)
+    redis.call('PEXPIRE', bucket_key, bucket_ttl_ms)
+
+    local retry_after = math.ceil((1 - tokens) * refill_ms / capacity / 1000)
+
+    redis.call('ZREMRANGEBYSCORE', abuse_key, 0, now - abuse_window_ms)
+    redis.call('ZADD', abuse_key, now, member)
+    redis.call('EXPIRE', abuse_key, abuse_window_seconds)
+
+    local abuse_count = redis.call('ZCARD', abuse_key)
+    if abuse_count >= abuse_threshold then
+      -- Escalate lockout duration for repeat offenders within rolling window (#938)
+      local offense_key = KEYS[2] .. ':offenses'
+      local offenses = redis.call('INCR', offense_key)
+      redis.call('EXPIRE', offense_key, abuse_window_seconds * 2)
+      local effective_lockout = lockout_seconds * math.min(offenses, 10)
+      redis.call('SET', lockout_key, '1', 'EX', effective_lockout)
+      result_allowed = 0
+      result_value = effective_lockout
+    else
+      result_allowed = 0
+      result_value = retry_after
+    end
+  end
 end
 
-local bucket = redis.call('HMGET', bucket_key, 'tokens', 'updatedAt')
-local tokens = tonumber(bucket[1])
-local updated_at = tonumber(bucket[2])
-
-if tokens == nil then
-  tokens = capacity
-  updated_at = now
-end
-
-local elapsed = math.max(0, now - updated_at)
-tokens = math.min(capacity, tokens + (elapsed * capacity / refill_ms))
-
-if tokens >= 1 then
-  tokens = tokens - 1
-  redis.call('HSET', bucket_key, 'tokens', tokens, 'updatedAt', now)
-  redis.call('PEXPIRE', bucket_key, bucket_ttl_ms)
-  return {1, math.floor(tokens)}
-end
-
-redis.call('HSET', bucket_key, 'tokens', tokens, 'updatedAt', now)
-redis.call('PEXPIRE', bucket_key, bucket_ttl_ms)
-
-local retry_after = math.ceil((1 - tokens) * refill_ms / capacity / 1000)
-
-redis.call('ZREMRANGEBYSCORE', abuse_key, 0, now - abuse_window_ms)
-redis.call('ZADD', abuse_key, now, member)
-redis.call('EXPIRE', abuse_key, abuse_window_seconds)
-
-local abuse_count = redis.call('ZCARD', abuse_key)
-if abuse_count >= abuse_threshold then
-  -- Escalate lockout duration for repeat offenders within rolling window (#938)
-  local offense_key = KEYS[2] .. ':offenses'
-  local offenses = redis.call('INCR', offense_key)
-  redis.call('EXPIRE', offense_key, abuse_window_seconds * 2)
-  local effective_lockout = lockout_seconds * math.min(offenses, 10)
-  redis.call('SET', lockout_key, '1', 'EX', effective_lockout)
-  return {0, effective_lockout}
-end
-
-return {0, retry_after}
+redis.call('SET', idempotency_key, result_allowed .. ':' .. result_value, 'EX', idempotency_ttl_seconds)
+return { result_allowed, result_value }
 `;
 
 /** Maps a rate tier to its point limit and duration in seconds. */
@@ -145,21 +175,22 @@ type RateTierConfig = {
   duration: number;
 };
 
-/** Rate tier configurations. */
-const RATE_TIER_CONFIGS: Record<string, RateTierConfig> = {
-  [RateTier.ANONYMOUS]: { points: 60, duration: 60 },
-  [RateTier.AUTHENTICATED]: { points: 300, duration: 60 },
-  [RateTier.HIGH_REPUTATION]: { points: 1000, duration: 60 },
-};
-
-/** Determines the effective tier config for a request. */
-function getTierConfig(
+/**
+ * Determines the effective tier config for a request, reading tier defaults from
+ * `RATE_LIMIT_TIERS` — the single source of truth for every tier this guard knows about
+ * (#1040). A second, separately-maintained copy of that table here previously meant a tier
+ * added to the enum without a matching entry added to this copy would silently fall through
+ * to the `!config` branch; route-level limits still can't go missing the same way, since
+ * `RateLimitGuard` runs globally via `APP_GUARD` on every route and only ever assigns `tier`
+ * one of `RATE_LIMIT_TIERS`'s own keys (never an unmapped value) — but reading the one table
+ * everywhere removes the drift risk entirely rather than relying on that invariant holding.
+ */
+export function getTierConfig(
   tier: keyof typeof RATE_LIMIT_TIERS,
   requestedPoints?: number,
   requestedDuration?: number,
 ): RateTierConfig {
-  const config = RATE_TIER_CONFIGS[tier];
-  if (!config) return RATE_TIER_CONFIGS[RateTier.ANONYMOUS];
+  const config = RATE_LIMIT_TIERS[tier] ?? RATE_LIMIT_TIERS[RateTier.ANONYMOUS];
   // If points/duration were explicitly overridden via decorator, use those
   return {
     points: requestedPoints ?? config.points,
@@ -187,7 +218,7 @@ export class RateLimitGuard implements CanActivate {
     if (this.redis) {
       // Register the Lua script once at startup
       if (typeof this.redis.rateLimitCheck !== 'function') {
-        this.redis.defineCommand('rateLimitCheck', { numberOfKeys: 3, lua: RATE_LIMIT_SCRIPT });
+        this.redis.defineCommand('rateLimitCheck', { numberOfKeys: 4, lua: RATE_LIMIT_SCRIPT });
       }
     } else {
       // Logged once here, not on every request in canActivate()'s `if (!this.redis) return true`.
@@ -269,11 +300,18 @@ export class RateLimitGuard implements CanActivate {
     // network round trip instead of a sequential TTL+EVAL(+EVAL) per identity.
     const pipeline = this.redis.pipeline();
     for (const identity of identities) {
-      const keys = this.buildKeys(identity.scope, identity.value, route);
+      // Generated once per logical attempt and reused as both the abuse-ZSET member and the
+      // idempotency token: ioredis's own retry (maxRetriesPerRequest) resends this exact,
+      // already-built command rather than re-entering canActivate(), so the value a retry
+      // carries is guaranteed identical to the one its original, possibly-already-executed
+      // attempt carried (#1039).
+      const attemptId = randomUUID();
+      const keys = this.buildKeys(identity.scope, identity.value, route, attemptId);
       pipeline.rateLimitCheck(
         keys.bucket,
         keys.lockout,
         keys.abuse,
+        keys.idempotency,
         tierConfig.points,
         tierConfig.duration * 1000,
         tierConfig.duration * 2 * 1000,
@@ -281,7 +319,8 @@ export class RateLimitGuard implements CanActivate {
         abuseWindow,
         abuseThreshold,
         lockoutDuration,
-        randomUUID(),
+        attemptId,
+        RATE_LIMIT_IDEMPOTENCY_TTL_SECONDS,
       );
     }
 
@@ -523,7 +562,8 @@ export class RateLimitGuard implements CanActivate {
     scope: string,
     identity: string,
     route: string,
-  ): { bucket: string; lockout: string; abuse: string } {
+    attemptId: string,
+  ): { bucket: string; lockout: string; abuse: string; idempotency: string } {
     const network = (config.STELLAR_NETWORK || 'testnet').toLowerCase();
     const tag = scope === 'wallet'
       ? `${scope}:${network}:${identity}:${route}`
@@ -532,6 +572,7 @@ export class RateLimitGuard implements CanActivate {
       bucket: `ratelimit:{${tag}}:bucket`,
       lockout: `ratelimit:{${tag}}:lockout`,
       abuse: `ratelimit:{${tag}}:abuse`,
+      idempotency: `ratelimit:{${tag}}:attempt:${attemptId}`,
     };
   }
 
@@ -562,9 +603,9 @@ export class RateLimitGuard implements CanActivate {
 
     if (Array.isArray(tierConfigOrDecisions)) {
       decisions = tierConfigOrDecisions;
-      tierConfig = RATE_TIER_CONFIGS[tier] ?? { points: DEFAULT_POINTS, duration: DEFAULT_DURATION };
+      tierConfig = RATE_LIMIT_TIERS[tier] ?? { points: DEFAULT_POINTS, duration: DEFAULT_DURATION };
     } else {
-      tierConfig = tierConfigOrDecisions ?? RATE_TIER_CONFIGS[tier] ?? { points: DEFAULT_POINTS, duration: DEFAULT_DURATION };
+      tierConfig = tierConfigOrDecisions ?? RATE_LIMIT_TIERS[tier] ?? { points: DEFAULT_POINTS, duration: DEFAULT_DURATION };
       decisions = maybeDecisions ?? [];
     }
 

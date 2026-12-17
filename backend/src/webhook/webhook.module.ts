@@ -7,11 +7,18 @@ import { DiscordService } from './discord.service';
 import { WebhookProcessor } from './webhook.processor';
 import { OutboxModule } from '../outbox/outbox.module';
 import { MonitoringModule } from '../monitoring/monitoring.module';
+import { HealthAlertMonitorService } from './health-alert-monitor.service';
 
 @Module({
   imports: [forwardRef(() => OutboxModule), MonitoringModule],
   controllers: [WebhookController, WebhookSubscriptionController],
-  providers: [WebhookService, WebhookSubscriptionService, DiscordService, WebhookProcessor],
+  providers: [
+    WebhookService,
+    WebhookSubscriptionService,
+    DiscordService,
+    WebhookProcessor,
+    HealthAlertMonitorService,
+  ],
   exports: [WebhookService, WebhookSubscriptionService, DiscordService],
 })
 export class WebhookModule {}

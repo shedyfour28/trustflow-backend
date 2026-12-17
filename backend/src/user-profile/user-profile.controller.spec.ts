@@ -5,6 +5,12 @@ import { UserProfileService } from './user-profile.service';
 import { S3StorageService } from './s3-storage.service';
 import { JwtAuthGuard } from '../auth/auth.guard';
 import { UserType, UserStatus } from './user-profile.entity';
+import { validateEnv } from '../config/env.config';
+
+// UserProfileController's unverify endpoint is guarded by AdminGuard, which reads
+// config.ADMIN_ADDRESSES in its constructor — Nest instantiates guards during compile(), so
+// validateEnv() must have already run — normally done once in main.ts.
+validateEnv();
 
 // ─── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -67,6 +73,7 @@ describe('UserProfileController', () => {
     delete: jest.fn(),
     rateUser: jest.fn(),
     verifyUser: jest.fn(),
+    unverifyUser: jest.fn(),
   };
 
   const mockS3Service = {
@@ -555,6 +562,30 @@ describe('UserProfileController', () => {
 
       const asOwner = await controller.verifyUser(PROFILE_ID, makeReq() as any);
       const asOther = await controller.verifyUser(PROFILE_ID, makeReq(OTHER_WALLET) as any);
+
+      expect(asOwner).toMatchObject({ email: OWNER_EMAIL });
+      expect(asOther).not.toHaveProperty('email');
+    });
+  });
+
+  // ─── POST /:id/unverify ────────────────────────────────────────────────────
+
+  describe('unverifyUser()', () => {
+    it('delegates to UserProfileService.unverifyUser() and returns the result', async () => {
+      const unverified = { ...FAKE_PROFILE, isVerified: false };
+      mockProfileService.unverifyUser.mockResolvedValue(unverified);
+
+      const result = await controller.unverifyUser(PROFILE_ID, makeReq() as any);
+
+      expect(mockProfileService.unverifyUser).toHaveBeenCalledWith(PROFILE_ID);
+      expect(result).toEqual(unverified);
+    });
+
+    it('returns the email only when the caller owns the profile', async () => {
+      mockProfileService.unverifyUser.mockResolvedValue(STORED_PROFILE);
+
+      const asOwner = await controller.unverifyUser(PROFILE_ID, makeReq() as any);
+      const asOther = await controller.unverifyUser(PROFILE_ID, makeReq(OTHER_WALLET) as any);
 
       expect(asOwner).toMatchObject({ email: OWNER_EMAIL });
       expect(asOther).not.toHaveProperty('email');

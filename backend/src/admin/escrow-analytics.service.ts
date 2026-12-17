@@ -1,4 +1,4 @@
-import { Inject, Injectable, Optional } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Optional } from '@nestjs/common';
 import { SanitizedLogger } from '../common/logging/sanitized-logger';
 import { REDIS_CLIENT } from '../common/redis/redis.module';
 import { Redis } from 'ioredis';
@@ -23,7 +23,7 @@ export class EscrowAnalyticsService {
     @Inject(REDIS_CLIENT) private readonly redis: Redis | null,
     @Optional() @Inject(MetricsService) private readonly metrics?: MetricsService,
     @Optional() @Inject(EscrowService) private readonly escrowService?: EscrowService,
-  ) {}
+  ) { }
 
   /**
    * Get paginated escrow analytics with cursor-based pagination.
@@ -90,12 +90,21 @@ export class EscrowAnalyticsService {
     let cursorScore: number | undefined;
     let cursorId: string | undefined;
     if (cursor) {
-      const parts = cursor.split(':');
-      if (parts.length >= 2) {
-        cursorScore = parseFloat(parts[0]);
-        cursorId = parts.slice(1).join(':');
-      } else {
-        cursorScore = parseFloat(cursor);
+      try {
+        const parts = cursor.split(':');
+        if (parts.length >= 2) {
+          cursorScore = parseFloat(parts[0]);
+          cursorId = parts.slice(1).join(':');
+        } else {
+          cursorScore = parseFloat(cursor);
+        }
+        // Validate that cursorScore is a valid number (#1051)
+        if (!Number.isFinite(cursorScore)) {
+          throw new BadRequestException('Invalid cursor: cannot parse numeric score');
+        }
+      } catch (err) {
+        if (err instanceof BadRequestException) throw err;
+        throw new BadRequestException(`Invalid cursor format: ${(err as Error).message}`);
       }
     }
 
