@@ -470,6 +470,15 @@ describe('RateLimitGuard', () => {
       expect(keysTestnet.bucket).toContain('ratelimit:{wallet:testnet:gwallet1:get:_auth_challenge}:bucket');
     });
 
+    it('keys a muxed wallet address (M...) by its underlying base account, so distinct muxed IDs cannot multiply the budget (#1042)', () => {
+      const muxedAddress = 'MA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVAAAAAAAAAAAAAJLK';
+      const baseAddress = 'GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ';
+
+      expect((guard as any).toBaseAccount(muxedAddress)).toBe(baseAddress);
+      // A plain G... address (already a base account) passes through unchanged.
+      expect((guard as any).toBaseAccount(baseAddress)).toBe(baseAddress);
+    });
+
     it('gives each route its own bucket per caller, ignoring the query string (#947)', async () => {
       mockRedis.queueResults([[null, [1, 0]]]);
       await guard.canActivate(mockContext({ method: 'GET', routePath: '/escrows' }).context);

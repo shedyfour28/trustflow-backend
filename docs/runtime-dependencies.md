@@ -22,6 +22,13 @@ This document describes each external dependency the TrustFlow backend can use, 
 
 ### Redis
 
+**Deployment Topology:**
+- **Single-node (or a single-shard/non-clustered endpoint) only.** The shared client is not
+  cluster-aware: most call sites issue multi-key commands (`MULTI`/pipelines, Lua scripts) whose
+  keys are not hash-tagged for a common slot, so pointing `REDIS_URL` at a Redis Cluster endpoint
+  will fail those operations with `CROSSSLOT` errors. Use a single-node Redis (or a cluster-mode
+  disabled / proxy-fronted single-shard deployment) (#1044).
+
 **Environment Variables:**
 - `REDIS_URL` (connection string, e.g., `redis://localhost:6379`)
 

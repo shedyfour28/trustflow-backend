@@ -8,6 +8,14 @@ import { REDIS_CLIENT } from './redis.constants';
 export { REDIS_CLIENT } from './redis.constants';
 
 /**
+ * `REDIS_URL` must point at a single-node Redis (or a non-clustered/proxy-fronted single
+ * shard). This client is not cluster-aware: several call sites run multi-key commands
+ * (pipelines, `MULTI`, Lua scripts) without hash-tagging every key onto one slot, so a real
+ * Redis Cluster endpoint will reject those with `CROSSSLOT` errors (#1044). See
+ * docs/runtime-dependencies.md for the full deployment note.
+ */
+
+/**
  * Reconnect backoff: `attempt * BASE`, hard-capped at `MAX`.
  *
  * The cap is the important half. An uncapped schedule doubles/grows into the minutes after a
@@ -49,6 +57,10 @@ export function createRedisClient(
     // Without this a command on an unreachable Redis waits out the whole retry/backoff
     // sequence (seconds). Reject fast so callers can apply their own degradation policy.
     commandTimeout: config.REDIS_COMMAND_TIMEOUT_MS,
+    // Safety net for blocking commands (BLPOP, BRPOPLPUSH, etc.) called with an indefinite
+    // (0) block argument: without this, such a call would hang forever rather than being
+    // bounded by commandTimeout (#1043).
+    blockingTimeout: config.REDIS_COMMAND_TIMEOUT_MS,
     retryStrategy: times => {
       // Explicit cap per #906: never let a short Redis blip turn into minutes of backoff.
       const delay = Math.min(

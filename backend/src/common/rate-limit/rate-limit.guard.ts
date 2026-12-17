@@ -12,6 +12,7 @@ import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import { Redis, Result } from 'ioredis';
 import { randomUUID } from 'crypto';
+import { StrKey, extractBaseAddress } from '@stellar/stellar-sdk';
 import { REDIS_CLIENT } from '../redis/redis.module';
 import { config, getJwtVerificationSecrets } from '../../config/env.config';
 import { MetricsService } from '../../monitoring/metrics.service';
@@ -446,10 +447,19 @@ export class RateLimitGuard implements CanActivate {
     const identities: RateLimitIdentity[] = [{ scope: 'ip', value: ip }];
 
     if (wallet) {
-      identities.push({ scope: 'wallet', value: this.normalizeIdentity(wallet) });
+      identities.push({ scope: 'wallet', value: this.normalizeIdentity(this.toBaseAccount(wallet)) });
     }
 
     return identities;
+  }
+
+  /**
+   * Decodes a Stellar muxed address (M...) to its underlying base account (G...) before it's
+   * used as a rate-limit key. Without this, an attacker could multiply their effective budget
+   * by generating many distinct muxed IDs over the same base account (#1042).
+   */
+  private toBaseAccount(address: string): string {
+    return StrKey.isValidMed25519PublicKey(address) ? extractBaseAddress(address) : address;
   }
 
   /**
